@@ -220,7 +220,10 @@ class Translator {
   void Declare() {
     for (const Ins& in : ins_) {
       if (in.op == DEF) {
-        defs_[ConstIndex(in.dst)] = {in.raw[0], in.raw[1], in.raw[2], in.raw[3]};
+        // NaNs read as 0, as in the registers the application sets (from the
+        // GTA IV port's translator).
+        auto f = [](uint32_t b) { return (b & 0x7FFFFFFFu) > 0x7F800000u ? 0u : b; };
+        defs_[ConstIndex(in.dst)] = {f(in.raw[0]), f(in.raw[1]), f(in.raw[2]), f(in.raw[3])};
       } else if (in.op == DEFI) {
         defi_[in.dst.num] = {in.raw[0], in.raw[1], in.raw[2], in.raw[3]};
       } else if (in.op == DEFB) {
@@ -425,25 +428,31 @@ class Translator {
       case MAX: need(2); return "max(" + S(s[0]) + ", " + S(s[1]) + ")";
       case SLT: need(2); return "vec4(lessThan(" + S(s[0]) + ", " + S(s[1]) + "))";
       case SGE: need(2); return "vec4(greaterThanEqual(" + S(s[0]) + ", " + S(s[1]) + "))";
-      case RCP: need(1); return "vec4(1.0 / " + S1(s[0]) + ")";
-      case RSQ: need(1); return "vec4(inversesqrt(abs(" + S1(s[0]) + ")))";
-      case EXP: need(1); return "vec4(exp2(" + S1(s[0]) + "))";
-      case LOG: need(1); return "vec4(log2(abs(" + S1(s[0]) + ")))";
+      // RCP, RSQ, LOG, POW and NRM of 0 and EXP of 128 and up give
+      // infinities in D3D9 too, but D3D9 multiplies them by 0 to 0, IEEE
+      // to NaN (white or black lighting): inputs are kept off 0 and below
+      // 128 so results stay finite and 0 times them is 0 again. From the
+      // GTA IV port's translator (Awis13/x86recomp liberty), which found
+      // full legacy multiply too costly on the GPU.
+      case RCP: need(1); helpers_.insert("off0"); return "vec4(1.0 / r_off0(" + S1(s[0]) + "))";
+      case RSQ: need(1); return "vec4(inversesqrt(max(abs(" + S1(s[0]) + "), 1e-37)))";
+      case EXP: need(1); return "vec4(exp2(min(" + S1(s[0]) + ", 127.99)))";
+      case LOG: need(1); return "vec4(log2(max(abs(" + S1(s[0]) + "), 1e-37)))";
       case EXPP:
         need(1);
         if (!pixel_ && major_ == 1) {
           helpers_.insert("expp");
           return "r_expp1(" + S1(s[0]) + ")";
         }
-        return "vec4(exp2(" + S1(s[0]) + "))";
+        return "vec4(exp2(min(" + S1(s[0]) + ", 127.99)))";
       case LOGP:
         need(1);
         if (!pixel_ && major_ == 1) {
           helpers_.insert("logp");
           return "r_logp1(" + S1(s[0]) + ")";
         }
-        return "vec4(log2(abs(" + S1(s[0]) + ")))";
-      case POW: need(2); return "vec4(pow(abs(" + S1(s[0]) + "), " + S1(s[1]) + "))";
+        return "vec4(log2(max(abs(" + S1(s[0]) + "), 1e-37)))";
+      case POW: need(2); return "vec4(pow(max(abs(" + S1(s[0]) + "), 1e-37), " + S1(s[1]) + "))";
       case DP3: need(2); return "vec4(dot((" + S(s[0]) + ").xyz, (" + S(s[1]) + ").xyz))";
       case DP4: need(2); return "vec4(dot(" + S(s[0]) + ", " + S(s[1]) + "))";
       case DP2ADD:
@@ -459,7 +468,9 @@ class Translator {
       case ABS: need(1); return "abs(" + S(s[0]) + ")";
       case SGN: need(1); return "sign(" + S(s[0]) + ")";
       case CRS: need(2); return "vec4(cross((" + S(s[0]) + ").xyz, (" + S(s[1]) + ").xyz), 0.0)";
-      case NRM: need(1); return "(" + S(s[0]) + " * inversesqrt(dot((" + S(s[0]) + ").xyz, (" + S(s[0]) + ").xyz)))";
+      case NRM:
+        need(1);
+        return "(" + S(s[0]) + " * inversesqrt(max(dot((" + S(s[0]) + ").xyz, (" + S(s[0]) + ").xyz), 1e-37)))";
       case SINCOS: need(1); return "vec4(cos(" + S1(s[0]) + "), sin(" + S1(s[0]) + "), 0.0, 0.0)";
       case CMP:
         need(3);
@@ -928,6 +939,8 @@ class Translator {
         help += "  if (i == " + std::to_string(k) + ") return r_dc" + std::to_string(k) + ";\n";
       help += "  return i >= 0 && i < " + std::to_string(max_c_) + " ? c[i] : vec4(0.0);\n}\n";
     }
+    if (helpers_.count("off0"))
+      help += "float r_off0(float x) { return abs(x) < 1e-37 ? 1e-37 : x; }\n";
     if (helpers_.count("lit"))
       help += "vec4 r_lit(vec4 s) {\n"
               "  float p = clamp(s.w, -128.0, 128.0);\n"

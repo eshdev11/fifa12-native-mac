@@ -10,6 +10,8 @@ set(CMAKE_LINK_DEPENDS_NO_SHARED ON)  # no relink when only a library changes
 set(SWARC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../x86recomp" CACHE PATH "x86recomp source tree")
 # ThinLTO of the lifted code (as the GTA IV port; measured there 58-69 -> 71-83 fps).
 set(RECOMP_LTO ON CACHE BOOL "ThinLTO of lifted code")
+# apple-m1: runs on every Apple Silicon Mac (shared with friends on M1 Max).
+set(RECOMP_HOST_CPU "apple-m1" CACHE STRING "-mcpu for lifted code" FORCE)
 enable_testing()
 add_subdirectory("${SWARC_DIR}" swarc)
 

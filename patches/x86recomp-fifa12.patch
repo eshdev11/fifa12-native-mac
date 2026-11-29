@@ -1,3 +1,52 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7e237d1..ff6304c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -271,6 +271,7 @@ add_subdirectory(tools/lifter_x86)
+ # (x86/runtime.h).
+ add_library(recomp_x86 SHARED
+   src/x86/dispatch.cpp
++  src/x86/genexec.cpp
+   src/x86/process.cpp
+   src/x86/hle.cpp
+   src/x86/present.cpp
+@@ -296,6 +297,16 @@ function(recomp_add_lifted target dir)
+   recomp_add_lifted_files(${target} ${_gen} ${ARGN})
+ endfunction()
+ # The same over a known list of generated files (a build-time lift):
++# ThinLTO across lifted files and the host CPU to tune for (both after
++# Awis13/x86recomp liberty, used by the GTA IV port). The game's
++# executable must link with -flto=thin when RECOMP_LTO is on.
++option(RECOMP_LTO "ThinLTO of lifted code" OFF)
++if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
++  set(RECOMP_HOST_CPU "apple-m1" CACHE STRING "-mcpu for lifted code")
++else()
++  set(RECOMP_HOST_CPU "" CACHE STRING "-mcpu for lifted code")
++endif()
++
+ # recomp_add_lifted_files(<target> <file>... [LINK <platform library>]).
+ function(recomp_add_lifted_files target)
+   cmake_parse_arguments(PARSE_ARGV 1 _l "" "" "LINK")
+@@ -319,9 +330,17 @@ function(recomp_add_lifted_files target)
+   # debug info for 100+ MB of generated source is not useful.
+   # -fnon-call-exceptions: guest access violations are raised from the
+   # SIGSEGV handler and may unwind (GuestResume) out of the faulting frame.
++  # No stack protector (from Awis13/x86recomp liberty): the guest stack is
++  # in guest memory, so canaries on host frames guard nothing.
+   target_compile_options(${target} PRIVATE -O2 -g0 -fno-strict-aliasing
+-                         -fnon-call-exceptions ${RECOMP_X87_FP_FLAGS}
+-                         ${RECOMP_FAULT_FRAME_FLAGS})
++                         -fnon-call-exceptions -fno-stack-protector
++                         ${RECOMP_X87_FP_FLAGS} ${RECOMP_FAULT_FRAME_FLAGS})
++  if(RECOMP_HOST_CPU)
++    target_compile_options(${target} PRIVATE -mcpu=${RECOMP_HOST_CPU})
++  endif()
++  if(RECOMP_LTO)
++    target_compile_options(${target} PRIVATE -flto=thin)
++  endif()
+ endfunction()
+ 
+ # recomp_add_lift_tests(EXE <exe> SYMBOLS <dir> MANIFEST <file> [X64]):
 diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
 index c8e55e3..7a418c2 100644
 --- a/platforms/win32/CMakeLists.txt
@@ -11,10 +60,66 @@ index c8e55e3..7a418c2 100644
    src/win32/user32_input.cpp
    src/win32/user32_window.cpp
 diff --git a/platforms/win32/src/win32/advapi32.cpp b/platforms/win32/src/win32/advapi32.cpp
-index 2b4ea5b..b530715 100644
+index 2b4ea5b..89d56df 100644
 --- a/platforms/win32/src/win32/advapi32.cpp
 +++ b/platforms/win32/src/win32/advapi32.cpp
-@@ -297,6 +297,14 @@ HLE_NAMED("oleaut32.dll", "#6", SysFreeString, 1) {
+@@ -188,6 +188,55 @@ HLE("advapi32.dll", RegQueryValueExA, 6) {
+   return kErrorSuccess;
+ }
+ 
++// Wide forms: names narrowed (Windows-1252), string values (REG_SZ,
++// REG_EXPAND_SZ, REG_MULTI_SZ) widened byte by byte on the way out.
++HLE("advapi32.dll", RegOpenKeyExW, 5) {
++  std::lock_guard<std::mutex> l(g_reg_mu);
++  LoadOnce();
++  std::string base = RootName(Arg(c, 0));
++  if (base.empty()) return kErrorInvalidHandle;
++  std::string path = Join(base, Narrow(GWStr(Arg(c, 1))));
++  if (!g_reg.count(path)) return kErrorFileNotFound;
++  uint32_t h = g_next_hkey += 4;
++  g_open[h] = path;
++  Wr32(Arg(c, 4), h);
++  return kErrorSuccess;
++}
++
++HLE("advapi32.dll", RegQueryValueExW, 6) {
++  std::lock_guard<std::mutex> l(g_reg_mu);
++  LoadOnce();
++  std::string key = RootName(Arg(c, 0));
++  uint32_t type_out = Arg(c, 3), data = Arg(c, 4), size_ptr = Arg(c, 5);
++  auto k = g_reg.find(key);
++  if (k == g_reg.end()) return kErrorInvalidHandle;
++  std::string name = Arg(c, 1) ? Narrow(GWStr(Arg(c, 1))) : std::string();
++  auto v = k->second.find(Lower(name));
++  if (v == k->second.end()) {
++    RECOMP_TRACE("  RegQueryValueExW(%s, %s): not found\n", key.c_str(), name.c_str());
++    return kErrorFileNotFound;
++  }
++  const uint32_t type = v->second.type;
++  std::vector<uint8_t> out;
++  if (type == 1 || type == 2 || type == 7) {
++    for (uint8_t ch : v->second.data) {
++      out.push_back(ch);
++      out.push_back(0);
++    }
++  } else {
++    out.assign(v->second.data.begin(), v->second.data.end());
++  }
++  if (type_out) Wr32(type_out, type);
++  uint32_t n = uint32_t(out.size());
++  if (!size_ptr) return data ? kErrorInvalidHandle : kErrorSuccess;
++  uint32_t cap = Rd32(size_ptr);
++  Wr32(size_ptr, n);
++  if (!data) return kErrorSuccess;
++  if (cap < n) return kErrorMoreData;
++  std::memcpy(GPtr(data), out.data(), n);
++  return kErrorSuccess;
++}
++
+ HLE("advapi32.dll", RegSetValueExA, 6) {
+   std::lock_guard<std::mutex> l(g_reg_mu);
+   LoadOnce();
+@@ -297,6 +346,14 @@ HLE_NAMED("oleaut32.dll", "#6", SysFreeString, 1) {
    com::FreeBstr(Arg(c, 0));
    return 0;
  }
@@ -29,6 +134,353 @@ index 2b4ea5b..b530715 100644
  
  }  // namespace
  }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/d3d9.cpp b/platforms/win32/src/win32/d3d9.cpp
+index 03cc9b9..4932689 100644
+--- a/platforms/win32/src/win32/d3d9.cpp
++++ b/platforms/win32/src/win32/d3d9.cpp
+@@ -444,6 +444,10 @@ HLE_NAMED("d3d9.dll", "IDirect3D9::QueryInterface", D3D9_QueryInterface, 3) {
+ HLE_NAMED("d3d9.dll", "IDirect3D9::AddRef", D3D9_AddRef, 1) { return com::AddRef(Arg(c, 0)); }
+ HLE_NAMED("d3d9.dll", "IDirect3D9::Release", D3D9_Release, 1) { return com::Release(Arg(c, 0)); }
+ HLE_NAMED("d3d9.dll", "IDirect3D9::GetAdapterCount", D3D9_GetAdapterCount, 1) { return 1; }
++// The one adapter's monitor: the same handle MonitorFromWindow/Point return.
++HLE_NAMED("d3d9.dll", "IDirect3D9::GetAdapterMonitor", D3D9_GetAdapterMonitor, 2) {
++  return 0x10001u;
++}
+ 
+ HLE_NAMED("d3d9.dll", "IDirect3D9::GetAdapterIdentifier", D3D9_GetAdapterIdentifier, 4) {
+   if (Arg(c, 1) != 0) return D3DERR_INVALIDCALL;
+diff --git a/platforms/win32/src/win32/d3d9_impl.h b/platforms/win32/src/win32/d3d9_impl.h
+index 090b68d..6600659 100644
+--- a/platforms/win32/src/win32/d3d9_impl.h
++++ b/platforms/win32/src/win32/d3d9_impl.h
+@@ -104,11 +104,14 @@ struct Surface : com::Object {
+ struct Texture : com::Object {
+   uint32_t device = 0;
+   bool cube = false;  // IDirect3DCubeTexture9: six faces of levels each
++  bool volume = false;  // IDirect3DVolumeTexture9: levels of depth slices
+   uint32_t width = 0, height = 0, levels = 0, usage = 0, format = 0, pool = 0;
++  uint32_t depth = 1;  // volume: slices of the top level
+   gfx::Format fmt = gfx::Format::Unknown;
+   gfx::TextureId tex = 0;  // none for SYSTEMMEM/SCRATCH
+   struct Level {
+     uint32_t w = 0, h = 0, pitch = 0, size = 0;
++    uint32_t d = 1, slice = 0;  // volume: depth, bytes per slice (size = slice * d)
+     uint32_t mem = 0;  // lock shadow, allocated on first lock
+     bool locked = false;
+     gfx::Rect locked_rect{};
+diff --git a/platforms/win32/src/win32/d3d9_resource.cpp b/platforms/win32/src/win32/d3d9_resource.cpp
+index e03b6bd..fb06895 100644
+--- a/platforms/win32/src/win32/d3d9_resource.cpp
++++ b/platforms/win32/src/win32/d3d9_resource.cpp
+@@ -1,3 +1,7 @@
++#include <type_traits>
++#include <cstdlib>
++#include <vector>
++#include <set>
+ // d3d9 resources: IDirect3DSurface9, IDirect3DTexture9,
+ // IDirect3DCubeTexture9, vertex and index buffers, vertex declarations,
+ // shaders and queries, and the device methods that create and bind them.
+@@ -28,6 +32,7 @@ constexpr GUID kIID_IDirect3DResource9 = {0x05EEC05D, 0x8F7D, 0x4362, {0xB9, 0x9
+ constexpr GUID kIID_IDirect3DSurface9 = {0x0CFBAF3A, 0x9FF6, 0x429A, {0x99, 0xB3, 0xA2, 0x79, 0x6A, 0xF8, 0xB8, 0x9B}};
+ constexpr GUID kIID_IDirect3DBaseTexture9 = {0x580CA87E, 0x1D3C, 0x4D54, {0x99, 0x1D, 0xB7, 0xD3, 0xE3, 0xC2, 0x98, 0xCE}};
+ constexpr GUID kIID_IDirect3DTexture9 = {0x85C31227, 0x3DE5, 0x4F00, {0x9B, 0x3A, 0xF1, 0x1A, 0xC3, 0x8C, 0x18, 0xB5}};
++constexpr GUID kIID_IDirect3DVolumeTexture9 = {0x2518526C, 0xE789, 0x4111, {0xA7, 0xB9, 0x47, 0xEF, 0x32, 0x8D, 0x13, 0xE6}};
+ constexpr GUID kIID_IDirect3DCubeTexture9 = {0xFFF32F81, 0xD953, 0x473A, {0x92, 0x23, 0x93, 0xD6, 0x52, 0xAB, 0xA9, 0x3F}};
+ constexpr GUID kIID_IDirect3DVertexBuffer9 = {0xB64BB1B5, 0xFD70, 0x4DF6, {0xBF, 0x91, 0x19, 0xD0, 0xA1, 0x24, 0x55, 0xE3}};
+ constexpr GUID kIID_IDirect3DIndexBuffer9 = {0x7C9DD65E, 0xD3F7, 0x4529, {0xAC, 0xEE, 0x78, 0x58, 0x30, 0xAC, 0xDE, 0x35}};
+@@ -67,6 +72,16 @@ uint32_t CubeTextureVtable() {
+        "AddDirtyRect"});
+ }
+ 
++uint32_t VolumeTextureVtable() {
++  return com::Vtable(
++      "d3d9.dll", "IDirect3DVolumeTexture9",
++      {"QueryInterface", "AddRef", "Release", "GetDevice", "SetPrivateData",
++       "GetPrivateData", "FreePrivateData", "SetPriority", "GetPriority",
++       "PreLoad", "GetType", "SetLOD", "GetLOD", "GetLevelCount",
++       "SetAutoGenFilterType", "GetAutoGenFilterType", "GenerateMipSubLevels",
++       "GetLevelDesc", "GetVolumeLevel", "LockBox", "UnlockBox", "AddDirtyBox"});
++}
++
+ uint32_t BufferVtable(bool index) {
+   return com::Vtable(
+       "d3d9.dll", index ? "IDirect3DIndexBuffer9" : "IDirect3DVertexBuffer9",
+@@ -111,9 +126,29 @@ uint32_t GetDeviceOf(Ctx& c, uint32_t device) {
+   return D3D_OK;
+ }
+ 
++// RECOMP_DUMP_TEX=<dir>: level 0 of every 2D texture of 256x256 or more,
++// as the game uploads it (its own bytes, any format), to
++// <dir>/tex_<n>_<w>x<h>_<format>.raw. For finding wrongly decoded textures.
++static void MaybeDumpUpload(Texture& t, uint32_t level, Texture::Level& l) {
++  static const char* dir = std::getenv("RECOMP_DUMP_TEX");
++  if (!dir || !*dir || t.cube || t.volume || t.width < 256 || t.height < 256 || !l.mem) return;
++  if (t.format == D3DFMT_L8) return;  // video planes
++  static int n = 0;
++  if (n >= 4000) return;
++  n++;
++  char path[1024];
++  std::snprintf(path, sizeof path, "%s/tex_%p_L%u_%ux%u_%08X.raw", dir, (void*)&t, level, l.w,
++                l.h, t.format);
++  if (FILE* f = std::fopen(path, "wb")) {
++    std::fwrite(GPtr(l.mem), 1, l.size, f);
++    std::fclose(f);
++  }
++}
++
+ // Uploads `r` of a level from its lock shadow.
+ void UploadLevel(Texture& t, uint32_t face, uint32_t level, gfx::Rect r) {
+   Texture::Level& l = t.At(face, level);
++  MaybeDumpUpload(t, level, l);
+   uint32_t off;
+   if (gfx::IsCompressed(t.fmt)) {
+     r.left &= ~3;
+@@ -406,6 +441,64 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateTexture", D3DDev9_CreateTexture,
+ }
+ 
+ // (EdgeLength, Levels, Usage, Format, Pool, ppCubeTexture, pSharedHandle)
++// (Width, Height, Depth, Levels, Usage, Format, Pool, ppVolumeTexture, pSharedHandle)
++// A 3D texture: levels of w x h x d, each halved per level (to 1). Locks
++// see each level as depth slices of `slice` bytes; unlocks upload slice by
++// slice to the gfx 3D image.
++HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateVolumeTexture", D3DDev9_CreateVolumeTexture, 10) {
++  Device& d = *Dev(c);
++  uint32_t w = Arg(c, 1), h = Arg(c, 2), depth = Arg(c, 3), levels = Arg(c, 4);
++  uint32_t usage = Arg(c, 5), fmt = Arg(c, 6), pool = Arg(c, 7), out = Arg(c, 8);
++  Wr32(out, 0);
++  gfx::Format f = FormatFromD3D(fmt);
++  if (!w || !h || !depth || f == gfx::Format::Unknown || IsDepthFormat(f) ||
++      (usage & D3DUSAGE_RENDERTARGET)) {
++    WarnF("d3d9: CreateVolumeTexture %ux%ux%u fmt %X usage %X pool %u: not supported\n", w, h,
++          depth, fmt, usage, pool);
++    return D3DERR_INVALIDCALL;
++  }
++  uint32_t full = 1;
++  for (uint32_t s = std::max({w, h, depth}); s > 1; s >>= 1) full++;
++  if (!levels || levels > full) levels = full;
++  auto t = std::make_shared<Texture>();
++  t->device = Arg(c, 0);
++  t->volume = true;
++  t->width = w;
++  t->height = h;
++  t->depth = depth;
++  t->levels = levels;
++  t->usage = usage;
++  t->format = fmt;
++  t->pool = pool;
++  t->fmt = f;
++  for (uint32_t i = 0; i < levels; i++) {
++    Texture::Level l;
++    l.w = std::max(1u, w >> i);
++    l.h = std::max(1u, h >> i);
++    l.d = std::max(1u, depth >> i);
++    l.pitch = gfx::RowPitch(f, l.w);
++    l.slice = l.pitch * gfx::RowCount(f, l.h);
++    l.size = l.slice * l.d;
++    t->lv.push_back(l);
++  }
++  if (pool != D3DPOOL_SYSTEMMEM && pool != D3DPOOL_SCRATCH) {
++    gfx::ImageDesc id;
++    id.w = int(w);
++    id.h = int(h);
++    id.layers = int(depth);
++    id.levels = int(levels);
++    id.fmt = f;
++    id.kind = gfx::TextureKind::Tex3D;
++    t->tex = d.gfx->CreateImage(id);
++    if (!t->tex) return 0x8876017C;  // D3DERR_OUTOFVIDEOMEMORY
++  }
++  uint32_t ptr = com::Publish(t, VolumeTextureVtable());
++  Wr32(out, ptr);
++  RECOMP_TRACE("  CreateVolumeTexture %ux%ux%u x%u fmt %X pool %u -> %08X\n", w, h, depth,
++               levels, fmt, pool, ptr);
++  return D3D_OK;
++}
++
+ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateCubeTexture", D3DDev9_CreateCubeTexture, 8) {
+   uint32_t out;
+   uint32_t hr = NewTexture(*Dev(c), Arg(c, 0), true, Arg(c, 1), Arg(c, 1), Arg(c, 2),
+@@ -528,6 +621,19 @@ uint32_t CreateShader(Ctx& c, bool pixel) {
+       FatalF("d3d9: Create%sShader: %s (<ID>_SHADER_DUMP writes the tokens)",
+              pixel ? "Pixel" : "Vertex", err.c_str());
+     s->program = std::move(p);
++    // The translation next to the tokens, for reading what a shader became.
++    if (const char* dir = Env("SHADER_DUMP"); dir && *dir) {
++      uint64_t h = 1469598103934665603ull;
++      for (uint32_t t : s->tokens)
++        for (int i = 0; i < 4; i++) h = (h ^ ((t >> (8 * i)) & 0xFF)) * 1099511628211ull;
++      char path[512];
++      std::snprintf(path, sizeof path, "%s/%016llx.%s.glsl", dir, (unsigned long long)h,
++                    pixel ? "pso" : "vso");
++      if (FILE* f = std::fopen(path, "wb")) {
++        std::fwrite(s->program->glsl.data(), 1, s->program->glsl.size(), f);
++        std::fclose(f);
++      }
++    }
+   }
+   if ((s->program->stage == hlsl::Stage::Pixel) != pixel)
+     FatalF("d3d9: Create%sShader with a %s shader", pixel ? "Pixel" : "Vertex",
+@@ -589,9 +695,40 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::SetDepthStencilSurface", D3DDev9_SetDep
+ }
+ 
+ // (Sampler, pTexture)
++// RECOMP_DUMP_RT=<dir>: the first time each render-target texture is bound
++// for sampling, its level 0 is saved as <dir>/rt_<n>_<w>x<h>_f<fmt>.tga
++// (32-bit formats only). For checking textures a game composites at run
++// time, such as FIFA's kits.
++static void MaybeDumpRT(uint32_t guest) {
++  static const char* dir = std::getenv("RECOMP_DUMP_RT");
++  if (!dir || !*dir || !guest) return;
++  Texture* t = com::As<Texture>(guest);
++  if (!t || !t->tex || t->cube || t->volume || !(t->usage & D3DUSAGE_RENDERTARGET)) return;
++  if (t->format != D3DFMT_A8R8G8B8 && t->format != D3DFMT_X8R8G8B8) return;
++  static std::set<uint32_t> done;
++  static int n = 0;
++  if (n >= 200 || !done.insert(guest).second) return;
++  std::vector<uint8_t> px(size_t(t->width) * t->height * 4);
++  DeviceOf(t->device)->gfx->ReadImage(t->tex, 0, 0, gfx::Rect{0, 0, int(t->width), int(t->height)},
++                                      px.data(), t->width * 4);
++  char path[1024];
++  std::snprintf(path, sizeof path, "%s/rt_%03d_%ux%u_f%u.tga", dir, n++, t->width, t->height,
++                t->format);
++  if (FILE* f = std::fopen(path, "wb")) {
++    uint8_t h[18] = {0, 0, 2};
++    h[12] = uint8_t(t->width); h[13] = uint8_t(t->width >> 8);
++    h[14] = uint8_t(t->height); h[15] = uint8_t(t->height >> 8);
++    h[16] = 32; h[17] = 0x28;  // top-left origin, 8 alpha bits
++    std::fwrite(h, 1, 18, f);
++    std::fwrite(px.data(), 1, px.size(), f);
++    std::fclose(f);
++  }
++}
++
+ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::SetTexture", D3DDev9_SetTexture, 3) {
+   int s = SamplerIndex(Arg(c, 1));
+   if (s < 0) return D3DERR_INVALIDCALL;
++  MaybeDumpRT(Arg(c, 2));
+   Bind(&Dev(c)->textures[s], Arg(c, 2));
+   return D3D_OK;
+ }
+@@ -698,6 +835,12 @@ uint32_t SetConstants(Ctx& c, T (&regs)[N][W]) {
+   uint32_t start = Arg(c, 1), count = Arg(c, 3);
+   if (start > N || count > N - start) return D3DERR_INVALIDCALL;
+   std::memcpy(regs[start], GPtr(Arg(c, 2)), size_t(count) * sizeof(T) * W);
++  // NaN constants read as 0, as on D3D9 hardware (from the GTA IV port).
++  if constexpr (std::is_same_v<T, float>) {
++    uint32_t* u = reinterpret_cast<uint32_t*>(regs[start]);
++    for (size_t i = 0; i < size_t(count) * W; i++)
++      if ((u[i] & 0x7FFFFFFFu) > 0x7F800000u) u[i] = 0;
++  }
+   return D3D_OK;
+ }
+ template <typename T, size_t N, size_t W>
+@@ -821,7 +964,9 @@ uint32_t TextureQueryInterface(Ctx& c) {
+     Wr32(Arg(c, 2), Arg(c, 0));
+     return D3D_OK;
+   }
+-  return QueryInterfaceFor(c, t->cube ? kIID_IDirect3DCubeTexture9 : kIID_IDirect3DTexture9);
++  return QueryInterfaceFor(c, t->cube     ? kIID_IDirect3DCubeTexture9
++                              : t->volume ? kIID_IDirect3DVolumeTexture9
++                                          : kIID_IDirect3DTexture9);
+ }
+ 
+ uint32_t SetPriority(Ctx& c) {
+@@ -919,6 +1064,95 @@ HLE_NAMED("d3d9.dll", "IDirect3DCubeTexture9::UnlockRect", D3DCube9_UnlockRect,
+ 
+ HLE_NAMED("d3d9.dll", "IDirect3DCubeTexture9::AddDirtyRect", D3DCube9_AddDirtyRect, 3) { return D3D_OK; }
+ 
++// ---- IDirect3DVolumeTexture9 ------------------------------------------------------------
++// The methods shared with the 2D textures, then the volume's own.
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::QueryInterface", D3DVol9_QueryInterface, 3) {
++  return TextureQueryInterface(c);
++}
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::AddRef", D3DVol9_AddRef, 1) { return com::AddRef(Arg(c, 0)); }
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::Release", D3DVol9_Release, 1) { return com::Release(Arg(c, 0)); }
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetDevice", D3DVol9_GetDevice, 2) {
++  return GetDeviceOf(c, Tex(c)->device);
++}
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetType", D3DVol9_GetType, 1) {
++  return 4;  // D3DRTYPE_VOLUMETEXTURE
++}
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::PreLoad", D3DVol9_PreLoad, 1) { return 0; }
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetLevelCount", D3DVol9_GetLevelCount, 1) {
++  return Tex(c)->levels;
++}
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::SetPriority", D3DVol9_SetPriority, 2) { return SetPriority(c); }
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetPriority", D3DVol9_GetPriority, 1) { return Tex(c)->priority; }
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::SetLOD", D3DVol9_SetLOD, 2) { return SetLOD(c); }
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetLOD", D3DVol9_GetLOD, 1) { return Tex(c)->lod; }
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::SetAutoGenFilterType", D3DVol9_SetAutoGenFilterType, 2) {
++  Tex(c)->autogen_filter = Arg(c, 1);
++  return D3D_OK;
++}
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetAutoGenFilterType", D3DVol9_GetAutoGenFilterType, 1) {
++  return Tex(c)->autogen_filter;
++}
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GenerateMipSubLevels", D3DVol9_GenerateMipSubLevels, 1) {
++  return 0;
++}
++
++// (Level, pDesc): D3DVOLUME_DESC {Format, Type, Usage, Pool, Width, Height, Depth}.
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetLevelDesc", D3DVol9_GetLevelDesc, 3) {
++  Texture* t = Tex(c);
++  uint32_t level = Arg(c, 1), desc = Arg(c, 2);
++  if (level >= t->levels) return D3DERR_INVALIDCALL;
++  const Texture::Level& l = t->lv[level];
++  const uint32_t v[7] = {t->format, 3 /* D3DRTYPE_VOLUME */, t->usage, t->pool, l.w, l.h, l.d};
++  for (int i = 0; i < 7; i++) Wr32(desc + 4 * i, v[i]);
++  return D3D_OK;
++}
++
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetVolumeLevel", D3DVol9_GetVolumeLevel, 3) {
++  WarnF("d3d9: IDirect3DVolumeTexture9::GetVolumeLevel: IDirect3DVolume9 not modelled\n");
++  Wr32(Arg(c, 2), 0);
++  return D3DERR_INVALIDCALL;
++}
++
++// (Level, pLockedVolume, pBox, Flags): D3DLOCKED_BOX {RowPitch, SlicePitch,
++// pBits}; D3DBOX {Left, Top, Right, Bottom, Front, Back}.
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::LockBox", D3DVol9_LockBox, 5) {
++  Texture* t = Tex(c);
++  uint32_t level = Arg(c, 1), locked = Arg(c, 2), box = Arg(c, 3);
++  if (level >= t->levels || !locked) return D3DERR_INVALIDCALL;
++  Texture::Level& l = t->lv[level];
++  if (!l.mem) l.mem = HeapAllocProcess(l.size, true);
++  uint32_t off = 0;
++  if (box) {
++    uint32_t left = Rd32(box), top = Rd32(box + 4), front = Rd32(box + 16);
++    off = front * l.slice + gfx::RowCount(t->fmt, top) * l.pitch + gfx::RowPitch(t->fmt, left);
++  }
++  Wr32(locked, l.pitch);
++  Wr32(locked + 4, l.slice);
++  Wr32(locked + 8, l.mem + off);
++  l.locked = true;
++  l.lock_readonly = (Arg(c, 4) & 0x10) != 0;  // D3DLOCK_READONLY
++  return D3D_OK;
++}
++
++// Uploads the whole level, slice by slice.
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::UnlockBox", D3DVol9_UnlockBox, 2) {
++  Texture* t = Tex(c);
++  uint32_t level = Arg(c, 1);
++  if (level >= t->levels) return D3DERR_INVALIDCALL;
++  Texture::Level& l = t->lv[level];
++  if (!l.locked) return D3DERR_INVALIDCALL;
++  l.locked = false;
++  if (l.lock_readonly || !t->tex || !l.mem) return D3D_OK;
++  Device* d = com::As<Device>(t->device);
++  if (!d) return D3D_OK;
++  for (uint32_t z = 0; z < l.d; z++)
++    d->gfx->UpdateImage(t->tex, int(level), int(z), {0, 0, int32_t(l.w), int32_t(l.h)},
++                        GPtr(l.mem + z * l.slice), l.pitch);
++  return D3D_OK;
++}
++
++HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::AddDirtyBox", D3DVol9_AddDirtyBox, 2) { return D3D_OK; }
++
+ // ---- IDirect3DVertexBuffer9 / IDirect3DIndexBuffer9 ------------------------------------
+ 
+ uint32_t BufferQueryInterface(Ctx& c) {
 diff --git a/platforms/win32/src/win32/dbghelp.cpp b/platforms/win32/src/win32/dbghelp.cpp
 index db68d28..c9b4116 100644
 --- a/platforms/win32/src/win32/dbghelp.cpp
@@ -70,6 +522,53 @@ index db68d28..c9b4116 100644
 +
  }  // namespace
  }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/dsound.cpp b/platforms/win32/src/win32/dsound.cpp
+index 7c8dc7c..f81a70e 100644
+--- a/platforms/win32/src/win32/dsound.cpp
++++ b/platforms/win32/src/win32/dsound.cpp
+@@ -347,6 +347,30 @@ HLE_NAMED("dsound.dll", "#11", DirectSoundCreate8, 3) {
+   return DS_OK;
+ }
+ 
++// By name too, and DirectSoundCreate (#1): IDirectSound8's vtable starts
++// with IDirectSound's, so the same object serves both.
++static ::recomp::hle::Registrar reg_byname_DirectSoundCreate8{
++    "dsound.dll", "DirectSoundCreate8", 3, &hle_DirectSoundCreate8, false};
++static ::recomp::hle::Registrar reg_DirectSoundCreate{
++    "dsound.dll", "DirectSoundCreate", 3, &hle_DirectSoundCreate8, false};
++static ::recomp::hle::Registrar reg_ord_DirectSoundCreate{
++    "dsound.dll", "#1", 3, &hle_DirectSoundCreate8, false};
++
++// GetDeviceID(pGuidSrc, pGuidDest) (#9): the default playback/capture
++// aliases name the one device the mixer has; other GUIDs are kept.
++HLE_NAMED("dsound.dll", "GetDeviceID", DSGetDeviceID, 2) {
++  static const guest::GUID kDevice = {0x2F5D3A10, 0x6E1B, 0x4C8E,
++                                      {0x9A, 0x51, 0x46, 0x49, 0x46, 0x41, 0x31, 0x32}};
++  gaddr src = Arg(c, 0), dst = Arg(c, 1);
++  if (!dst) return DSERR_INVALIDPARAM;
++  // DSDEVID_DefaultPlayback/Capture/VoicePlayback/VoiceCapture: def3091[a-d]-...
++  bool alias = !src || (Rd32(src) & 0xFFFFFFF0u) == 0xDEF00000u;
++  if (alias) std::memcpy(GPtr(dst), &kDevice, 16);
++  else std::memmove(GPtr(dst), GPtr(src), 16);
++  return DS_OK;
++}
++static ::recomp::hle::Registrar reg_ord_GetDeviceID{"dsound.dll", "#9", 2, &hle_DSGetDeviceID, false};
++
+ HLE_NAMED("dsound.dll", "IDirectSound8::QueryInterface", DS8_QueryInterface, 3) {
+   uint32_t riid = Arg(c, 1), out = Arg(c, 2);
+   if (com::GuidEq(riid, kIID_IDirectSound8) || com::GuidEq(riid, kIID_IDirectSound)) {
+@@ -398,7 +422,10 @@ HLE_NAMED("dsound.dll", "IDirectSound8::CreateSoundBuffer", DS8_CreateSoundBuffe
+   if (flags & DSBCAPS_CTRLFX) FatalF("dsound: buffers with effects (DSBCAPS_CTRLFX) are not supported");
+   if (flags & DSBCAPS_PRIMARYBUFFER) {
+     if (bytes || fmt) return DSERR_INVALIDPARAM;
+-    if (ds->primary) {  // one primary buffer per device
++    // One primary buffer per device, while the game holds it: after its
++    // last Release (FIFA 12 releases it and asks again) a new one is made.
++    if (ds->primary && !com::Lookup(ds->primary)) ds->primary = 0;
++    if (ds->primary) {
+       com::AddRef(ds->primary);
+       Wr32(out, ds->primary);
+       return DS_OK;
 diff --git a/platforms/win32/src/win32/hle.cpp b/platforms/win32/src/win32/hle.cpp
 index b2449dd..d3be009 100644
 --- a/platforms/win32/src/win32/hle.cpp
@@ -84,7 +583,7 @@ index b2449dd..d3be009 100644
  }
  
 diff --git a/platforms/win32/src/win32/kernel32.cpp b/platforms/win32/src/win32/kernel32.cpp
-index 125a80d..350e2b2 100644
+index 125a80d..d851469 100644
 --- a/platforms/win32/src/win32/kernel32.cpp
 +++ b/platforms/win32/src/win32/kernel32.cpp
 @@ -229,6 +229,26 @@ HLE64("kernel32.dll", GetModuleFileNameA, 3) {
@@ -133,7 +632,7 @@ index 125a80d..350e2b2 100644
  void EnterCs(gaddr cs) {
    uint32_t tid = CurrentThread()->tid;
    uint32_t* lock_count = CsField(cs, Cs().lock_count);
-@@ -1029,6 +1061,78 @@ HLE("kernel32.dll", InterlockedExchange, 2) {
+@@ -1029,6 +1061,84 @@ HLE("kernel32.dll", InterlockedExchange, 2) {
  
  HLE("kernel32.dll", GetTickCount, 0) { return TickCount(); }
  
@@ -164,6 +663,12 @@ index 125a80d..350e2b2 100644
 +  return 0;
 +}
 +HLE("kernel32.dll", SetThreadIdealProcessor, 2) { return 0; }  // the previous one
++
++// Pointer obfuscation: identity (the CRT only needs Decode(Encode(p)) == p).
++HLE("kernel32.dll", EncodePointer, 1) { return uint32_t(Arg(c, 0)); }
++HLE("kernel32.dll", DecodePointer, 1) { return uint32_t(Arg(c, 0)); }
++HLE("kernel32.dll", EncodeSystemPointer, 1) { return uint32_t(Arg(c, 0)); }
++HLE("kernel32.dll", DecodeSystemPointer, 1) { return uint32_t(Arg(c, 0)); }
 +
 +// Toolhelp module walk: no modules listed (the game looks for injected DLLs).
 +HLE("kernel32.dll", Module32First, 2) {
@@ -1000,8 +1505,432 @@ index 745e070..4b1ef70 100644
 +    "xinput1_3.dll", "XInputGetCapabilities", 3, &hle_XInputGetCapabilities, false};
 +
  }  // namespace recomp::hle
+diff --git a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
+index d85a688..bff0c77 100644
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -1380,8 +1380,13 @@ void r_color0(inout vec4 c) {
+                                                                    : dummy_2d_;
+       sc.tex[r] = dummy;
+       auto it = textures_.find(d.textures[r]);
+-      if (it != textures_.end() && it->second.cube == (want == hlsl::ParamType::SamplerCube) &&
+-          want != hlsl::ParamType::Sampler3D)
++      // The bound texture when its kind matches the sampler's (a 3D image
++      // for a volume sampler: D3D9 volume textures, OpenGL 3D textures).
++      if (it != textures_.end() &&
++          (want == hlsl::ParamType::Sampler3D
++               ? it->second.kind == TextureKind::Tex3D
++               : it->second.cube == (want == hlsl::ParamType::SamplerCube) &&
++                     it->second.kind != TextureKind::Tex3D))
+         sc.tex[r] = it->second.tex;
+       SamplerKey sk = D3D9Sampler(d.sampler_states ? d.sampler_states[r] : nullptr);
+ #if defined(__APPLE__)
+diff --git a/src/runtime/hlsl/bytecode.cpp b/src/runtime/hlsl/bytecode.cpp
+index 9fe47fb..7041428 100644
+--- a/src/runtime/hlsl/bytecode.cpp
++++ b/src/runtime/hlsl/bytecode.cpp
+@@ -220,7 +220,10 @@ class Translator {
+   void Declare() {
+     for (const Ins& in : ins_) {
+       if (in.op == DEF) {
+-        defs_[ConstIndex(in.dst)] = {in.raw[0], in.raw[1], in.raw[2], in.raw[3]};
++        // NaNs read as 0, as in the registers the application sets (from the
++        // GTA IV port's translator).
++        auto f = [](uint32_t b) { return (b & 0x7FFFFFFFu) > 0x7F800000u ? 0u : b; };
++        defs_[ConstIndex(in.dst)] = {f(in.raw[0]), f(in.raw[1]), f(in.raw[2]), f(in.raw[3])};
+       } else if (in.op == DEFI) {
+         defi_[in.dst.num] = {in.raw[0], in.raw[1], in.raw[2], in.raw[3]};
+       } else if (in.op == DEFB) {
+@@ -425,25 +428,31 @@ class Translator {
+       case MAX: need(2); return "max(" + S(s[0]) + ", " + S(s[1]) + ")";
+       case SLT: need(2); return "vec4(lessThan(" + S(s[0]) + ", " + S(s[1]) + "))";
+       case SGE: need(2); return "vec4(greaterThanEqual(" + S(s[0]) + ", " + S(s[1]) + "))";
+-      case RCP: need(1); return "vec4(1.0 / " + S1(s[0]) + ")";
+-      case RSQ: need(1); return "vec4(inversesqrt(abs(" + S1(s[0]) + ")))";
+-      case EXP: need(1); return "vec4(exp2(" + S1(s[0]) + "))";
+-      case LOG: need(1); return "vec4(log2(abs(" + S1(s[0]) + ")))";
++      // RCP, RSQ, LOG, POW and NRM of 0 and EXP of 128 and up give
++      // infinities in D3D9 too, but D3D9 multiplies them by 0 to 0, IEEE
++      // to NaN (white or black lighting): inputs are kept off 0 and below
++      // 128 so results stay finite and 0 times them is 0 again. From the
++      // GTA IV port's translator (Awis13/x86recomp liberty), which found
++      // full legacy multiply too costly on the GPU.
++      case RCP: need(1); helpers_.insert("off0"); return "vec4(1.0 / r_off0(" + S1(s[0]) + "))";
++      case RSQ: need(1); return "vec4(inversesqrt(max(abs(" + S1(s[0]) + "), 1e-37)))";
++      case EXP: need(1); return "vec4(exp2(min(" + S1(s[0]) + ", 127.99)))";
++      case LOG: need(1); return "vec4(log2(max(abs(" + S1(s[0]) + "), 1e-37)))";
+       case EXPP:
+         need(1);
+         if (!pixel_ && major_ == 1) {
+           helpers_.insert("expp");
+           return "r_expp1(" + S1(s[0]) + ")";
+         }
+-        return "vec4(exp2(" + S1(s[0]) + "))";
++        return "vec4(exp2(min(" + S1(s[0]) + ", 127.99)))";
+       case LOGP:
+         need(1);
+         if (!pixel_ && major_ == 1) {
+           helpers_.insert("logp");
+           return "r_logp1(" + S1(s[0]) + ")";
+         }
+-        return "vec4(log2(abs(" + S1(s[0]) + ")))";
+-      case POW: need(2); return "vec4(pow(abs(" + S1(s[0]) + "), " + S1(s[1]) + "))";
++        return "vec4(log2(max(abs(" + S1(s[0]) + "), 1e-37)))";
++      case POW: need(2); return "vec4(pow(max(abs(" + S1(s[0]) + "), 1e-37), " + S1(s[1]) + "))";
+       case DP3: need(2); return "vec4(dot((" + S(s[0]) + ").xyz, (" + S(s[1]) + ").xyz))";
+       case DP4: need(2); return "vec4(dot(" + S(s[0]) + ", " + S(s[1]) + "))";
+       case DP2ADD:
+@@ -459,7 +468,9 @@ class Translator {
+       case ABS: need(1); return "abs(" + S(s[0]) + ")";
+       case SGN: need(1); return "sign(" + S(s[0]) + ")";
+       case CRS: need(2); return "vec4(cross((" + S(s[0]) + ").xyz, (" + S(s[1]) + ").xyz), 0.0)";
+-      case NRM: need(1); return "(" + S(s[0]) + " * inversesqrt(dot((" + S(s[0]) + ").xyz, (" + S(s[0]) + ").xyz)))";
++      case NRM:
++        need(1);
++        return "(" + S(s[0]) + " * inversesqrt(max(dot((" + S(s[0]) + ").xyz, (" + S(s[0]) + ").xyz), 1e-37)))";
+       case SINCOS: need(1); return "vec4(cos(" + S1(s[0]) + "), sin(" + S1(s[0]) + "), 0.0, 0.0)";
+       case CMP:
+         need(3);
+@@ -928,6 +939,8 @@ class Translator {
+         help += "  if (i == " + std::to_string(k) + ") return r_dc" + std::to_string(k) + ";\n";
+       help += "  return i >= 0 && i < " + std::to_string(max_c_) + " ? c[i] : vec4(0.0);\n}\n";
+     }
++    if (helpers_.count("off0"))
++      help += "float r_off0(float x) { return abs(x) < 1e-37 ? 1e-37 : x; }\n";
+     if (helpers_.count("lit"))
+       help += "vec4 r_lit(vec4 s) {\n"
+               "  float p = clamp(s.w, -128.0, 128.0);\n"
+diff --git a/src/x86/dispatch.cpp b/src/x86/dispatch.cpp
+index 1ffda28..9ca164f 100644
+--- a/src/x86/dispatch.cpp
++++ b/src/x86/dispatch.cpp
+@@ -129,6 +129,16 @@ void DumpGuestState(const Ctx& c) {
+     if (g_proc->mem.IsCommitted(c.esp + 4 * i))
+       std::fprintf(stderr, " %08X", Rd32(c.esp + 4 * i));
+   std::fprintf(stderr, "\n");
++  // Memory at each register (32-bit words), for pointer chasing.
++  const char* names[] = {"eax", "ecx", "edx", "ebx", "esi", "edi", "ebp"};
++  const uint32_t regs[] = {c.eax, c.ecx, c.edx, c.ebx, c.esi, c.edi, c.ebp};
++  for (int r = 0; r < 7; r++) {
++    uint32_t a = (regs[r] & ~3u) - 16;
++    if (!g_proc->mem.IsCommitted(a) || !g_proc->mem.IsCommitted(a + 63)) continue;
++    std::fprintf(stderr, "  [%s-16]:", names[r]);
++    for (int i = 0; i < 16; i++) std::fprintf(stderr, " %08X", Rd32(a + 4 * i));
++    std::fprintf(stderr, "\n");
++  }
+ }
+ 
+ }  // namespace
+@@ -391,7 +401,11 @@ void Dispatch(Ctx& c, uint32_t target, uint32_t va) {
+     r = nullptr;
+     for (const CodeRange& d : g_dlls)
+       if (target - d.lo < d.size) r = &d;
+-    if (!r) FatalF("indirect branch to %08X from %08X: not code", target, va);
++    if (!r) {
++      // Code the guest generated at run time: interpret it (x86/genexec.cpp).
++      if (RunGenerated(c, target)) return;
++      FatalF("indirect branch to %08X from %08X: not code", target, va);
++    }
+   }
+   if (GuestFn fn = r->table[target - r->lo]) {
+     fn(c);
+diff --git a/src/x86/runtime.h b/src/x86/runtime.h
+index 0524460..736720d 100644
+--- a/src/x86/runtime.h
++++ b/src/x86/runtime.h
+@@ -126,6 +126,8 @@ uint64_t CallGuest(Ctx& c, gaddr va, std::initializer_list<uint64_t> args);
+ 
+ // Dispatch for x64 guests (lifted.h declares it to x64 lifted code only).
+ void Dispatch(Ctx& c, uint64_t target, uint64_t va);
++// Interprets guest-generated x86-32 code at target; false if not committed.
++bool RunGenerated(Ctx& c, uint32_t target);
+ 
+ // Creates a guest thread (its stack, the platform's thread_init) and
+ // initialises its Ctx. Does not start it. The Thread has two owners: the
+diff --git a/src/x86/sse.cpp b/src/x86/sse.cpp
+index 24e3cbe..ac4c88e 100644
+--- a/src/x86/sse.cpp
++++ b/src/x86/sse.cpp
+@@ -12,6 +12,8 @@
+ 
+ extern "C" {
+ #include "softfloat.h"
++#include <bit>
++#include <type_traits>
+ }
+ 
+ #include "runtime/log.h"
+@@ -189,9 +191,58 @@ void SqrtT(Ctx& c, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
+   d = r;
+ }
+ 
++// Native fast path (as recomp-kit and NFSU2Recomp emit plain + - * /):
++// with round-to-nearest and every exception masked, IEEE results on
++// normal operands are the same on ARM64 as on x86. NaN and denormal
++// operands or results take the exact softfloat path below. The sticky
++// inexact flag (PE) is not tracked on this path.
++template <bool D>
++bool NativeLane(Op op, typename Fmt<D>::U a, typename Fmt<D>::U b, typename Fmt<D>::U* out) {
++  using U = typename Fmt<D>::U;
++  using T = std::conditional_t<D, double, float>;
++  auto special = [](U v) {
++    U e = v & Fmt<D>::kExp;
++    return e == Fmt<D>::kExp || (!e && (v & Fmt<D>::kFrac));
++  };
++  if (special(a) || special(b)) return false;
++  T x = std::bit_cast<T>(a), y = std::bit_cast<T>(b), r;
++  switch (op) {
++    case kAdd: r = x + y; break;
++    case kSub: r = x - y; break;
++    case kMul: r = x * y; break;
++    default:
++      if (!(b & ~(U(1) << (sizeof(U) * 8 - 1)))) return false;  // divide by zero: ZE
++      r = x / y;
++      break;
++  }
++  U u = std::bit_cast<U>(r);
++  if (special(u)) return false;  // overflow / underflow: exact path sets flags
++  *out = u;
++  return true;
++}
++
++inline bool FastMxcsr(const Ctx& c) {
++  // RC = nearest, all six exceptions masked; DAZ/FTZ do not matter for
++  // normal operands and results.
++  return (c.mxcsr & 0x7F80u) == 0x1F80u;
++}
++
+ template <bool D>
+ void ArithT(Ctx& c, Op op, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
+   using U = typename Fmt<D>::U;
++  if (FastMxcsr(c)) {
++    Xmm r = d;
++    int i = 0;
++    for (; i < lanes; i++) {
++      U v;
++      if (!NativeLane<D>(op, Lane<U>(d, i), Lane<U>(s, i), &v)) break;
++      SetLane<U>(r, i, v);
++    }
++    if (i == lanes) {
++      d = r;
++      return;
++    }
++  }
+   Scope sc(c, va);
+   Xmm r = d;
+   for (int i = 0; i < lanes; i++)
+@@ -277,6 +328,19 @@ int ComiT(Ctx& c, bool ordered, const Xmm& x, const Xmm& y, uint64_t va) {
+ template <bool D>
+ void MinMaxT(Ctx& c, bool max, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
+   using U = typename Fmt<D>::U;
++  // Native: x86's "d < s ? d : s" is exactly C's, NaN and zero cases
++  // included; only DAZ (denormals as zero) and flag tracking need the
++  // exact path, and flags are dropped on the fast path (masked anyway).
++  if (FastMxcsr(c) && !(c.mxcsr & kDAZ)) {
++    using T = std::conditional_t<D, double, float>;
++    Xmm r = d;
++    for (int i = 0; i < lanes; i++) {
++      T a = std::bit_cast<T>(Lane<U>(d, i)), b = std::bit_cast<T>(Lane<U>(s, i));
++      SetLane<U>(r, i, std::bit_cast<U>(max ? (a > b ? a : b) : (a < b ? a : b)));
++    }
++    d = r;
++    return;
++  }
+   Scope sc(c, va);
+   Xmm r = d;
+   for (int i = 0; i < lanes; i++) {
+@@ -441,7 +505,7 @@ void Rcp(Xmm& d, const Xmm& s) {
+   d = r;
+ }
+ 
+-void CheckAligned(Ctx& c, uint64_t a, uint64_t va) {
++void CheckAlignedFail(Ctx& c, uint64_t a, uint64_t va) {
+   (void)c;
+   if (a & 15)
+     FatalF("sse: misaligned 16-byte operand %08llX at %08llX (#GP)",
+@@ -455,7 +519,7 @@ void CheckAligned(Ctx& c, uint64_t a, uint64_t va, unsigned align) {
+            (unsigned long long)a, (unsigned long long)va);
+ }
+ 
+-void Arith(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
++void ArithModel(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
+            uint64_t va) {
+   if (dbl)
+     ArithT<true>(c, op, lanes, d, s, va);
+@@ -463,7 +527,7 @@ void Arith(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
+     ArithT<false>(c, op, lanes, d, s, va);
+ }
+ 
+-void Cmp(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint8_t pred,
++void CmpModel(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint8_t pred,
+          uint64_t va) {
+   if (dbl)
+     CmpT<true>(c, lanes, d, s, pred, va);
+@@ -476,7 +540,7 @@ int Comi(Ctx& c, bool dbl, bool ordered, const Xmm& a, const Xmm& b,
+   return dbl ? ComiT<true>(c, ordered, a, b, va) : ComiT<false>(c, ordered, a, b, va);
+ }
+ 
+-void Sqrt(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
++void SqrtModel(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
+   if (dbl)
+     SqrtT<true>(c, lanes, d, s, va);
+   else
+@@ -552,7 +616,7 @@ uint64_t CvtToI64(Ctx& c, bool dbl, const Xmm& s, bool truncate, uint64_t va) {
+   return uint64_t(r);
+ }
+ 
+-void MinMax(Ctx& c, bool max, bool dbl, int lanes, Xmm& d, const Xmm& s,
++void MinMaxModel(Ctx& c, bool max, bool dbl, int lanes, Xmm& d, const Xmm& s,
+             uint64_t va) {
+   if (dbl)
+     MinMaxT<true>(c, max, lanes, d, s, va);
+diff --git a/src/x86/sse.h b/src/x86/sse.h
+index f367eb9..37e0cfe 100644
+--- a/src/x86/sse.h
++++ b/src/x86/sse.h
+@@ -51,7 +51,7 @@ inline void St(uint8_t* B, uint64_t a, const Xmm& x, int bytes) {
+ }
+ // Legacy-SSE m128 operands other than movups/movupd/movdqu must be 16-byte
+ // aligned (#GP otherwise): fatal, naming the instruction.
+-void CheckAligned(Ctx& c, uint64_t a, uint64_t va);
++[[gnu::cold]] void CheckAlignedFail(Ctx& c, uint64_t a, uint64_t va);
+ // The same for VEX moves that require `align` (16 or 32) bytes.
+ void CheckAligned(Ctx& c, uint64_t a, uint64_t va, unsigned align);
+ 
+@@ -60,7 +60,7 @@ enum Op : uint8_t { kAdd, kSub, kMul, kDiv };
+ 
+ // d = d op s, lane-wise: `lanes` lanes of double (dbl) or float. Scalar
+ // forms pass lanes = 1 and keep the upper lanes of d.
+-void Arith(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
++[[gnu::cold]] void ArithModel(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
+            uint64_t va);
+ 
+ // CMPPS/PD/SS/SD: each lane of d becomes all ones if `d pred s` holds,
+@@ -68,7 +68,7 @@ void Arith(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
+ // 3 UNORD_Q, 4 NEQ_UQ, 5 NLT_US, 6 NLE_US, 7 ORD_Q, 8 EQ_UQ, ...
+ // 15 TRUE_UQ; 16-31 the same with signalling flipped); legacy SSE passes
+ // imm8 & 7.
+-void Cmp(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint8_t pred,
++[[gnu::cold]] void CmpModel(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint8_t pred,
+          uint64_t va);
+ 
+ // (U)COMISS/SD of the low lanes: 0 greater, 1 less, 2 equal, 3 unordered
+@@ -78,7 +78,7 @@ int Comi(Ctx& c, bool dbl, bool ordered, const Xmm& a, const Xmm& b,
+ 
+ // SQRTSD/SQRTSS/SQRTPD/SQRTPS: d = sqrt(s), lane-wise; scalar forms keep
+ // the upper lanes of d.
+-void Sqrt(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va);
++[[gnu::cold]] void SqrtModel(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va);
+ 
+ // RSQRTPS: d = 1/sqrt(s) in all four float lanes (see above). No flags:
+ // ±0 and denormals give ±inf, negative values the default NaN, +inf +0,
+@@ -98,7 +98,7 @@ uint64_t CvtToI64(Ctx& c, bool dbl, const Xmm& s, bool truncate, uint64_t va);
+ // MINSS/SD/PS/PD (max = false) and MAXSS/SD/PS/PD, lane-wise: d op s ? d : s.
+ // A NaN in either operand (invalid, quiet ones too) or equal values,
+ // zeros of either sign included, give s. Scalar forms keep d's upper lanes.
+-void MinMax(Ctx& c, bool max, bool dbl, int lanes, Xmm& d, const Xmm& s,
++[[gnu::cold]] void MinMaxModel(Ctx& c, bool max, bool dbl, int lanes, Xmm& d, const Xmm& s,
+             uint64_t va);
+ 
+ // CVTSS2SD / CVTPS2PD (to_dbl, 1 or 2 lanes) and CVTSD2SS / CVTPD2PS.
+@@ -641,4 +641,95 @@ inline void ShufPd(Xmm& d, const Xmm& s, uint8_t imm) {
+   d = r;
+ }
+ 
++// ---- inline host fast paths (after Awis13/x86recomp liberty, RECOMP_SSE_HOST) ----
++// With round-to-nearest and every exception masked (the usual MXCSR), the
++// host's IEEE float ops give the same bits as x86 for every non-NaN result;
++// only an invalid operation's NaN sign/payload and MXCSR's sticky flags
++// differ, which games do not read. Inline, so each SSE instruction is one
++// host instruction instead of a call through a dylib stub.
++[[gnu::always_inline]] inline bool UsualMxcsr(const Ctx& c) {
++  return (c.mxcsr & 0x7F80u) == 0x1F80u;
++}
++[[gnu::always_inline]] inline void CheckAligned(Ctx& c, uint64_t a, uint64_t va) {
++  if (a & 15) [[unlikely]] CheckAlignedFail(c, a, va);
++}
++[[gnu::always_inline]] inline void Arith(Ctx& c, Op op, bool dbl, int lanes, Xmm& d,
++                                         const Xmm& s, uint64_t va) {
++  if (UsualMxcsr(c)) [[likely]] {
++    Xmm r = d;
++    for (int i = 0; i < lanes; i++) {
++      if (dbl) {
++        double x = Lane<double>(d, i), y = Lane<double>(s, i);
++        SetLane<double>(r, i, op == kAdd ? x + y : op == kSub ? x - y : op == kMul ? x * y : x / y);
++      } else {
++        float x = Lane<float>(d, i), y = Lane<float>(s, i);
++        SetLane<float>(r, i, op == kAdd ? x + y : op == kSub ? x - y : op == kMul ? x * y : x / y);
++      }
++    }
++    d = r;
++    return;
++  }
++  ArithModel(c, op, dbl, lanes, d, s, va);
++}
++[[gnu::always_inline]] inline void MinMax(Ctx& c, bool max, bool dbl, int lanes, Xmm& d,
++                                          const Xmm& s, uint64_t va) {
++  if (UsualMxcsr(c)) [[likely]] {
++    Xmm r = d;
++    for (int i = 0; i < lanes; i++) {
++      bool pick_d;
++      if (dbl) {
++        double x = Lane<double>(d, i), y = Lane<double>(s, i);
++        pick_d = max ? x > y : x < y;
++        SetLane<uint64_t>(r, i, pick_d ? Lane<uint64_t>(d, i) : Lane<uint64_t>(s, i));
++      } else {
++        float x = Lane<float>(d, i), y = Lane<float>(s, i);
++        pick_d = max ? x > y : x < y;
++        SetLane<uint32_t>(r, i, pick_d ? Lane<uint32_t>(d, i) : Lane<uint32_t>(s, i));
++      }
++    }
++    d = r;
++    return;
++  }
++  MinMaxModel(c, max, dbl, lanes, d, s, va);
++}
++[[gnu::always_inline]] inline void Cmp(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s,
++                                       uint8_t pred, uint64_t va) {
++  if (pred < 8 && UsualMxcsr(c)) [[likely]] {
++    Xmm r = d;
++    for (int i = 0; i < lanes; i++) {
++      bool v;
++      double x = dbl ? Lane<double>(d, i) : double(Lane<float>(d, i));
++      double y = dbl ? Lane<double>(s, i) : double(Lane<float>(s, i));
++      switch (pred) {
++        case 0: v = x == y; break;
++        case 1: v = x < y; break;
++        case 2: v = x <= y; break;
++        case 3: v = __builtin_isunordered(x, y); break;
++        case 4: v = !(x == y); break;
++        case 5: v = !(x < y); break;
++        case 6: v = !(x <= y); break;
++        default: v = !__builtin_isunordered(x, y); break;
++      }
++      if (dbl) SetLane<uint64_t>(r, i, v ? ~uint64_t(0) : 0);
++      else SetLane<uint32_t>(r, i, v ? ~uint32_t(0) : 0);
++    }
++    d = r;
++    return;
++  }
++  CmpModel(c, dbl, lanes, d, s, pred, va);
++}
++[[gnu::always_inline]] inline void Sqrt(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s,
++                                        uint64_t va) {
++  if (UsualMxcsr(c)) [[likely]] {
++    Xmm r = d;
++    for (int i = 0; i < lanes; i++) {
++      if (dbl) SetLane<double>(r, i, __builtin_sqrt(Lane<double>(s, i)));
++      else SetLane<float>(r, i, __builtin_sqrtf(Lane<float>(s, i)));
++    }
++    d = r;
++    return;
++  }
++  SqrtModel(c, dbl, lanes, d, s, va);
++}
++
+ }  // namespace recomp::sse
 diff --git a/tools/lifter_x86/emit.cpp b/tools/lifter_x86/emit.cpp
-index 386100c..b64937d 100644
+index 386100c..99a4d59 100644
 --- a/tools/lifter_x86/emit.cpp
 +++ b/tools/lifter_x86/emit.cpp
 @@ -589,6 +589,8 @@ class InsnEmitter {
@@ -1065,7 +1994,7 @@ index 386100c..b64937d 100644
    if (!PrepareMem()) return Unimpl();
    const std::string va = Hex(in_.va);
    const bool aligned =
-@@ -2274,6 +2301,123 @@ void InsnEmitter::EmitSse() {
+@@ -2274,6 +2301,134 @@ void InsnEmitter::EmitSse() {
  
  
  
@@ -1128,8 +2057,19 @@ index 386100c..b64937d 100644
 +      MmWrite(0, "r");
 +      L("}");
 +      return;
-+    case ZYDIS_MNEMONIC_MASKMOVQ: case ZYDIS_MNEMONIC_CVTPS2PI:
-+    case ZYDIS_MNEMONIC_CVTTPS2PI: case ZYDIS_MNEMONIC_CVTPI2PD:
++    case ZYDIS_MNEMONIC_CVTPS2PI: case ZYDIS_MNEMONIC_CVTTPS2PI: {
++      // Two floats (xmm lanes 0-1 or m64) to int32 in an MMX register.
++      if (!IsMm(0)) return Unimpl();
++      enter();
++      L(Fmt("{ ::recomp::Xmm t{}, r{}; ::recomp::sse::SetLane<uint64_t>(t, 0, %s);",
++            Mm64(1).c_str()));
++      L(Fmt("  ::recomp::sse::CvtToDq(c, false, %s, r, t, %s);",
++            m == ZYDIS_MNEMONIC_CVTTPS2PI ? "true" : "false", va.c_str()));
++      MmWrite(0, "::recomp::sse::Lane<uint64_t>(r, 0)");
++      L("}");
++      return;
++    }
++    case ZYDIS_MNEMONIC_MASKMOVQ: case ZYDIS_MNEMONIC_CVTPI2PD:
 +    case ZYDIS_MNEMONIC_CVTPD2PI: case ZYDIS_MNEMONIC_CVTTPD2PI:
 +    case ZYDIS_MNEMONIC_PSHUFB: case ZYDIS_MNEMONIC_PALIGNR:
 +      return Unimpl();  // not yet needed
@@ -1189,7 +2129,7 @@ index 386100c..b64937d 100644
  // AVX (VEX encodings) on the same x86/sse lanes, one 128-bit half at
  // a time. A VEX.128 write zeroes bits 255:128 of the destination; legacy
  // SSE never touches them. Memory operands need no alignment except for
-@@ -2827,7 +2971,9 @@ void InsnEmitter::Emit64() {
+@@ -2827,7 +2982,9 @@ void InsnEmitter::Emit64() {
          L("switch (t) {");
          for (uint64_t tgt : jt->second)
            L(Fmt("  case %s: %s", Hex(tgt).c_str(), GotoOrTail(tgt).c_str()));
@@ -1200,7 +2140,7 @@ index 386100c..b64937d 100644
          L("}");
        } else {
          L(Fmt("LIFT_SPILL; ::recomp::Dispatch(c, t, %s); return;", va.c_str()));
-@@ -3209,6 +3355,19 @@ void InsnEmitter::Emit() {
+@@ -3209,6 +3366,19 @@ void InsnEmitter::Emit() {
        (X64() && (m == ZYDIS_MNEMONIC_CMPXCHG16B || m == ZYDIS_MNEMONIC_FXSAVE64 ||
                   m == ZYDIS_MNEMONIC_FXRSTOR64)))
      return EmitWideMem();
@@ -1220,7 +2160,7 @@ index 386100c..b64937d 100644
    if (IsX87(d_)) {
      if (!PrepareMem()) return Unimpl();
      return EmitX87();
-@@ -3287,7 +3446,9 @@ void InsnEmitter::Emit() {
+@@ -3287,7 +3457,9 @@ void InsnEmitter::Emit() {
          L("switch (t) {");
          for (uint64_t tgt : jt->second)
            L(Fmt("  case %s: %s", Hex(tgt).c_str(), GotoOrTail(tgt).c_str()));
@@ -1231,11 +2171,74 @@ index 386100c..b64937d 100644
                Hex(in_.va).c_str()));
          L("}");
        } else {
+@@ -3542,6 +3714,19 @@ void InsnEmitter::Emit() {
+             Read(1).c_str()));
+       L(Write(0, "r"));
+       return;
++    // LZCNT/TZCNT/POPCNT (clang-built 32-bit code, e.g. Wine's DLLs), with
++    // the x64 path's helpers; the CPU model reports them (CPUID).
++    case ZYDIS_MNEMONIC_LZCNT:
++    case ZYDIS_MNEMONIC_TZCNT:
++      L(Fmt("const uint32_t r = uint32_t(::recomp::lift::%s<%d>(F, %s));",
++            m == ZYDIS_MNEMONIC_LZCNT ? "Lzcnt" : "Tzcnt", Bytes(0), Read(1).c_str()));
++      L(Write(0, "r"));
++      return;
++    case ZYDIS_MNEMONIC_POPCNT:
++      L(Fmt("const uint32_t r = uint32_t(::recomp::lift::Popcnt<%d>(F, %s));", Bytes(0),
++            Read(1).c_str()));
++      L(Write(0, "r"));
++      return;
+     case ZYDIS_MNEMONIC_BT: case ZYDIS_MNEMONIC_BTS: case ZYDIS_MNEMONIC_BTR:
+     case ZYDIS_MNEMONIC_BTC: {
+       int n = Bytes(0);
+diff --git a/tools/lifter_x86/function.cpp b/tools/lifter_x86/function.cpp
+index 197098b..df72647 100644
+--- a/tools/lifter_x86/function.cpp
++++ b/tools/lifter_x86/function.cpp
+@@ -505,10 +505,35 @@ bool RecoverJumpTable(const Program& p, const Function& f, const Insn& jmp,
+       continue;
+     }
+     if (in->d.mnemonic != ZYDIS_MNEMONIC_CMP ||
+-        o0.type != ZYDIS_OPERAND_TYPE_REGISTER || Full(o0.reg.value) != Full(r) ||
+-        o1.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || o1.imm.value.u >= 4096)
++        o0.type != ZYDIS_OPERAND_TYPE_REGISTER || Full(o0.reg.value) != Full(r))
+       return false;
+-    uint32_t cases = static_cast<uint32_t>(o1.imm.value.u) + 1;
++    uint64_t bound = 0;
++    if (o1.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
++      bound = o1.imm.value.u;
++    } else if (o1.type == ZYDIS_OPERAND_TYPE_REGISTER) {
++      // cmp r, r2 with r2 = a constant set shortly before (FIFA 12:
++      // mov ecx, 7Fh ... cmp eax, ecx).
++      const ZydisRegister r2 = Full(o1.reg.value);
++      const Insn* k = in;
++      bool found = false;
++      for (int back = 0; back < 16 && !found; back++) {
++        k = Before(f, k->va);
++        if (!k || k->d.meta.branch_type != ZYDIS_BRANCH_TYPE_NONE) break;
++        if (k->d.mnemonic == ZYDIS_MNEMONIC_MOV &&
++            k->ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER && Full(k->ops[0].reg.value) == r2 &&
++            k->ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
++          bound = k->ops[1].imm.value.u;
++          found = true;
++        } else if (WritesReg(*k, r2)) {
++          break;
++        }
++      }
++      if (!found) return false;
++    } else {
++      return false;
++    }
++    if (bound >= 4096) return false;
++    uint32_t cases = static_cast<uint32_t>(bound) + 1;
+     if (two_level) {
+       // A byte index table picks the entry.
+       if (!in_text(index, cases)) return false;
 diff --git a/tools/lifter_x86/main.cpp b/tools/lifter_x86/main.cpp
-index cc38805..6dbdb03 100644
+index cc38805..f94862e 100644
 --- a/tools/lifter_x86/main.cpp
 +++ b/tools/lifter_x86/main.cpp
-@@ -249,6 +249,36 @@ int main(int argc, char** argv) {
+@@ -249,7 +249,39 @@ int main(int argc, char** argv) {
          for (uint64_t a = lo; a + 4 <= hi; a += 4)
            candidate(&m, p.mem.read<uint32_t>(a), &from_data_ptrs);
      }
@@ -1263,12 +2266,78 @@ index cc38805..6dbdb03 100644
 +        const uint16_t e = p.mem.read<uint16_t>(b + rel_rva + off + k);
 +        if ((e >> 12) != 3) continue;  // IMAGE_REL_BASED_HIGHLOW
 +        const uint64_t at = b + page + (e & 0xFFF);
-+        if (at < m.text_lo || at + 4 > m.text_hi) continue;  // data: scanned above
++        // All of them, data too: the aligned scan above misses unaligned
++        // tables (msvcr90's x87 math dispatch tables sit at odd addresses).
 +        candidate(&m, p.mem.read<uint32_t>(at), &from_data_ptrs);
 +      }
 +      off += block;
 +    }
 +  }
    size_t recovered_tables = 0;
++  std::map<uint64_t, uint64_t> undecoded_tables, single_target_tables;  // jmp -> function
    while (!work.empty()) {
      uint64_t e = work.front();
+     work.pop_front();
+@@ -262,11 +294,17 @@ int main(int argc, char** argv) {
+       more = false;
+       for (const auto& [va, in] : f.insns) {
+         std::vector<uint64_t> targets;
+-        if (p.jumptables.count(va) ||
+-            !lifter::RecoverJumpTable(p, f, in, &targets))
+-          continue;
+-        p.jumptables[va] = std::move(targets);
+-        recovered_tables++;
++        if (!lifter::RecoverJumpTable(p, f, in, &targets)) continue;
++        // Ghidra's table may hold only some cases (FIFA 12's two-level
++        // switches: one of ten): merge, and rebuild only if it grew.
++        auto& t = p.jumptables[va];
++        const bool was_known = !t.empty();
++        std::set<uint64_t> merged(t.begin(), t.end());
++        const size_t before = merged.size();
++        merged.insert(targets.begin(), targets.end());
++        if (merged.size() == before) continue;
++        t.assign(merged.begin(), merged.end());
++        if (!was_known) recovered_tables++;
+         more = true;
+       }
+       if (more) {
+@@ -274,6 +312,21 @@ int main(int argc, char** argv) {
+         lifter::BuildFunction(p, dec, e, &f);
+       }
+     }
++    // Coverage (after recomp-kit): every table-shaped jump in a function
++    // that is really entered (not a weak guess), and whether its cases are
++    // known. An undecoded one only fails when that switch runs, so list
++    // them all now.
++    if (!p.weak.count(e))
++      for (const auto& [va, in] : f.insns) {
++        const auto& m0 = in.ops[0];
++        if (!in.ok || in.d.mnemonic != ZYDIS_MNEMONIC_JMP ||
++            m0.type != ZYDIS_OPERAND_TYPE_MEMORY || m0.mem.index == ZYDIS_REGISTER_NONE ||
++            m0.mem.scale != (p.x64 ? 4 : 4) || m0.mem.base != ZYDIS_REGISTER_NONE)
++          continue;
++        auto jt = p.jumptables.find(va);
++        if (jt == p.jumptables.end() || jt->second.empty()) undecoded_tables[va] = e;
++        else if (jt->second.size() == 1) single_target_tables[va] = e;
++      }
+     for (const auto* s : {&f.direct_calls, &f.tail_calls, &f.setjmp_returns})
+       for (uint64_t t : *s) {
+         if (!p.InText(t)) continue;
+@@ -305,6 +358,17 @@ int main(int argc, char** argv) {
+ 
+   // Pass 2: final CFGs and emission.
+   std::filesystem::create_directories(outdir);
++  {
++    std::printf("switch coverage: %zu table jumps undecoded, %zu with a single target "
++                "(see jumptable_gaps.txt)\n",
++                undecoded_tables.size(), single_target_tables.size());
++    std::ofstream g(outdir + "/../jumptable_gaps.txt");
++    g << "# kind\tjmp\tfunction\n";
++    for (const auto& [va, fn] : undecoded_tables)
++      g << "undecoded\t" << std::hex << va << "\t" << fn << std::dec << "\n";
++    for (const auto& [va, fn] : single_target_tables)
++      g << "single\t" << std::hex << va << "\t" << fn << std::dec << "\n";
++  }
+   lifter::Emitter em(p, dec);
+   lifter::EmitStats stats;
+   std::map<std::string, std::string> files;

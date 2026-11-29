@@ -1,3 +1,4 @@
+#include <type_traits>
 #include <cstdlib>
 #include <vector>
 #include <set>
@@ -125,9 +126,29 @@ uint32_t GetDeviceOf(Ctx& c, uint32_t device) {
   return D3D_OK;
 }
 
+// RECOMP_DUMP_TEX=<dir>: level 0 of every 2D texture of 256x256 or more,
+// as the game uploads it (its own bytes, any format), to
+// <dir>/tex_<n>_<w>x<h>_<format>.raw. For finding wrongly decoded textures.
+static void MaybeDumpUpload(Texture& t, uint32_t level, Texture::Level& l) {
+  static const char* dir = std::getenv("RECOMP_DUMP_TEX");
+  if (!dir || !*dir || t.cube || t.volume || t.width < 256 || t.height < 256 || !l.mem) return;
+  if (t.format == D3DFMT_L8) return;  // video planes
+  static int n = 0;
+  if (n >= 4000) return;
+  n++;
+  char path[1024];
+  std::snprintf(path, sizeof path, "%s/tex_%p_L%u_%ux%u_%08X.raw", dir, (void*)&t, level, l.w,
+                l.h, t.format);
+  if (FILE* f = std::fopen(path, "wb")) {
+    std::fwrite(GPtr(l.mem), 1, l.size, f);
+    std::fclose(f);
+  }
+}
+
 // Uploads `r` of a level from its lock shadow.
 void UploadLevel(Texture& t, uint32_t face, uint32_t level, gfx::Rect r) {
   Texture::Level& l = t.At(face, level);
+  MaybeDumpUpload(t, level, l);
   uint32_t off;
   if (gfx::IsCompressed(t.fmt)) {
     r.left &= ~3;
@@ -600,6 +621,19 @@ uint32_t CreateShader(Ctx& c, bool pixel) {
       FatalF("d3d9: Create%sShader: %s (<ID>_SHADER_DUMP writes the tokens)",
              pixel ? "Pixel" : "Vertex", err.c_str());
     s->program = std::move(p);
+    // The translation next to the tokens, for reading what a shader became.
+    if (const char* dir = Env("SHADER_DUMP"); dir && *dir) {
+      uint64_t h = 1469598103934665603ull;
+      for (uint32_t t : s->tokens)
+        for (int i = 0; i < 4; i++) h = (h ^ ((t >> (8 * i)) & 0xFF)) * 1099511628211ull;
+      char path[512];
+      std::snprintf(path, sizeof path, "%s/%016llx.%s.glsl", dir, (unsigned long long)h,
+                    pixel ? "pso" : "vso");
+      if (FILE* f = std::fopen(path, "wb")) {
+        std::fwrite(s->program->glsl.data(), 1, s->program->glsl.size(), f);
+        std::fclose(f);
+      }
+    }
   }
   if ((s->program->stage == hlsl::Stage::Pixel) != pixel)
     FatalF("d3d9: Create%sShader with a %s shader", pixel ? "Pixel" : "Vertex",
@@ -801,6 +835,12 @@ uint32_t SetConstants(Ctx& c, T (&regs)[N][W]) {
   uint32_t start = Arg(c, 1), count = Arg(c, 3);
   if (start > N || count > N - start) return D3DERR_INVALIDCALL;
   std::memcpy(regs[start], GPtr(Arg(c, 2)), size_t(count) * sizeof(T) * W);
+  // NaN constants read as 0, as on D3D9 hardware (from the GTA IV port).
+  if constexpr (std::is_same_v<T, float>) {
+    uint32_t* u = reinterpret_cast<uint32_t*>(regs[start]);
+    for (size_t i = 0; i < size_t(count) * W; i++)
+      if ((u[i] & 0x7FFFFFFFu) > 0x7F800000u) u[i] = 0;
+  }
   return D3D_OK;
 }
 template <typename T, size_t N, size_t W>
