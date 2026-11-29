@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.25)
+project(fifa12_native LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_LINK_DEPENDS_NO_SHARED ON)  # no relink when only a library changes
+
+# Our fork of x86recomp (static-import DLL support for msvcr90/msvcp90).
+set(SWARC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../x86recomp" CACHE PATH "x86recomp source tree")
+enable_testing()
+add_subdirectory("${SWARC_DIR}" swarc)
+
+# generated/ is filled by tools/lift.sh from the user's own game files.
+recomp_add_lifted(fifa12_lifted "${CMAKE_CURRENT_SOURCE_DIR}/generated")
+
+if(TARGET fifa12_lifted)
+  add_executable(fifa12 src/main.cpp $<TARGET_OBJECTS:fifa12_lifted>)
+  target_include_directories(fifa12 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/generated")
+  target_link_libraries(fifa12 PRIVATE
+    recomp_win32 recomp_d3d9 recomp_dsound recomp_dinput8 recomp_xinput
+    recomp_dbghelp recomp_gfx)
+  set_target_properties(fifa12 PROPERTIES ENABLE_EXPORTS ON)  # names in fault backtraces
+else()
+  message(STATUS "fifa12: no lifted code in generated/ yet; run tools/lift.sh first")
+endif()

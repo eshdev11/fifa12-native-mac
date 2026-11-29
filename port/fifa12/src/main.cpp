@@ -1,0 +1,65 @@
+// FIFA 12 (PC 1.5.0.0) on the x86recomp Win32 runtime.
+//
+//   fifa12 [game dir]
+//
+// The game dir is the host folder holding fifa.exe (".../FIFA 12/Game"),
+// with msvcr90.dll and msvcp90.dll from the game's own VC++ 2008 SP1
+// redistributable next to it. Default: $FIFA12_GAME_DIR.
+
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+#include "win32/process.h"
+
+namespace {
+
+constexpr const char* kInstallDir = "C:\\Program Files\\EA SPORTS\\FIFA 12\\";
+
+recomp::win32::GameConfig MakeConfig() {
+  recomp::win32::GameConfig g;
+  g.id = "fifa12";
+  // fifa.exe runs from <Install Dir>Game\ and exits otherwise
+  // ("Game not running from installed location").
+  g.guest_dir = std::string(kInstallDir) + "Game";
+  g.exe_name = "fifa.exe";
+  g.registry = {
+      {"HKLM\\Software\\EA Sports\\FIFA 12", "Install Dir", kInstallDir},
+  };
+  g.video_memory_mb = 512;
+
+  // The VC++ 2008 runtime, translated from the game's own redistributable:
+  // static imports, attached before fifa.exe starts. msvcp90 imports
+  // msvcr90, so msvcr90 comes first.
+  g.lifted_dlls.push_back({"msvcr90.dll", 0, true});
+  g.lifted_dlls.push_back({"msvcp90.dll", 0, true});
+  // D3DX 9 from Wine (its i386 d3dx9_41.dll, translated like the game):
+  // effects, textures and image loading on the d3d9 device. It prefers
+  // 0x10000000, which the dlc DLLs use, so it moves to 0x14000000.
+  g.lifted_dlls.push_back({"d3dx9_41.dll", 0x14000000, true});
+
+  // The game's own DLLs it LoadLibrary's from dlc\. They all prefer
+  // 0x10000000, so each gets a base of its own (the lifter's --base).
+  g.lifted_dlls.push_back(
+      {"dlc\\dlc_FootballCompEng\\dlc\\FootballCompEng\\FootballCompEngzf.dll", 0x10000000});
+  g.lifted_dlls.push_back({"dlc\\dlc_CardsDLL\\dlc\\CardsDLLzf.dll", 0x11000000});
+  g.lifted_dlls.push_back({"dlc\\dlc_eurodll\\dlc\\eurodll\\eurodllzf.dll", 0x12000000});
+  g.lifted_dlls.push_back({"dlc\\dlc_powdll\\dlc\\powdll\\powdllzf.dll", 0x13000000});
+  return g;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string game_dir;
+  if (argc > 1)
+    game_dir = argv[1];
+  else if (const char* env = std::getenv("FIFA12_GAME_DIR"))
+    game_dir = env;
+  if (game_dir.empty()) {
+    std::fprintf(stderr, "usage: fifa12 <path to \"FIFA 12/Game\">  (or set FIFA12_GAME_DIR)\n");
+    return 2;
+  }
+  while (game_dir.size() > 1 && game_dir.back() == '/') game_dir.pop_back();
+  return recomp::RunProcess(MakeConfig(), game_dir + "/fifa.exe", game_dir);
+}

@@ -1,0 +1,1274 @@
+diff --git a/platforms/win32/CMakeLists.txt b/platforms/win32/CMakeLists.txt
+index c8e55e3..7a418c2 100644
+--- a/platforms/win32/CMakeLists.txt
++++ b/platforms/win32/CMakeLists.txt
+@@ -31,6 +31,7 @@ add_library(recomp_win32 SHARED
+   src/win32/kernel32_seh.cpp
+   src/win32/seh64.cpp
+   src/win32/kernel32_misc.cpp
++  src/win32/ucrt32.cpp
+   src/win32/advapi32.cpp
+   src/win32/user32_input.cpp
+   src/win32/user32_window.cpp
+diff --git a/platforms/win32/src/win32/advapi32.cpp b/platforms/win32/src/win32/advapi32.cpp
+index 2b4ea5b..b530715 100644
+--- a/platforms/win32/src/win32/advapi32.cpp
++++ b/platforms/win32/src/win32/advapi32.cpp
+@@ -297,6 +297,14 @@ HLE_NAMED("oleaut32.dll", "#6", SysFreeString, 1) {
+   com::FreeBstr(Arg(c, 0));
+   return 0;
+ }
++// By name too (FIFA 12 imports them so).
++HLE_NAMED("oleaut32.dll", "SysAllocString", SysAllocStringByName, 1) {
++  return Arg(c, 0) ? com::AllocBstr(GWStr(Arg(c, 0))) : 0;
++}
++HLE_NAMED("oleaut32.dll", "SysFreeString", SysFreeStringByName, 1) {
++  com::FreeBstr(Arg(c, 0));
++  return 0;
++}
+ 
+ }  // namespace
+ }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/dbghelp.cpp b/platforms/win32/src/win32/dbghelp.cpp
+index db68d28..c9b4116 100644
+--- a/platforms/win32/src/win32/dbghelp.cpp
++++ b/platforms/win32/src/win32/dbghelp.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include "runtime/log.h"
+ #include "win32/hle.h"
++#include "win32/kernel32_state.h"
+ 
+ namespace recomp::hle {
+ namespace {
+@@ -134,5 +135,28 @@ HLE("dbghelp.dll", MiniDumpWriteDump, 7) {
+   return 0;
+ }
+ 
++// The 64-bit-address forms FIFA 12 imports (crash reporting only).
++HLE("dbghelp.dll", StackWalk64, 9) { return 0; }
++HLE("dbghelp.dll", SymFunctionTableAccess64, 3) { return 0; }
++HLE("dbghelp.dll", SymGetModuleBase64, 3) { return uint32_t(g_win32->img.image_base); }
++
++// psapi: one process, this one (FIFA 12 checks it is not running twice).
++HLE("psapi.dll", EnumProcesses, 3) {
++  if (Arg(c, 1) >= 4) Wr32(Arg(c, 0), kGuestPid);
++  Wr32(Arg(c, 2), Arg(c, 1) >= 4 ? 4 : 0);
++  return 1;
++}
++HLE("psapi.dll", GetModuleBaseNameW, 4) {
++  return PutCounted(Arg(c, 2), Arg(c, 3), Game().exe_name, true) ? uint32_t(Game().exe_name.size()) : 0;
++}
++HLE("psapi.dll", GetProcessImageFileNameA, 3) {
++  const std::string p = "\\Device\\HarddiskVolume1" + GuestExePath().substr(2);
++  return PutCounted(Arg(c, 1), Arg(c, 2), p, false) ? uint32_t(p.size()) : 0;
++}
++
++// winmm: driver messages to wave devices are not supported.
++HLE("winmm.dll", waveOutMessage, 4) { return 8; }  // MMSYSERR_NOTSUPPORTED
++HLE("winmm.dll", waveInMessage, 4) { return 8; }
++
+ }  // namespace
+ }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/hle.cpp b/platforms/win32/src/win32/hle.cpp
+index b2449dd..d3be009 100644
+--- a/platforms/win32/src/win32/hle.cpp
++++ b/platforms/win32/src/win32/hle.cpp
+@@ -51,6 +51,8 @@ std::string NormaliseDll(std::string dll) {
+   // The UCRT's API sets (api-ms-win-crt-runtime-l1-1-0.dll, ...) are all
+   // ucrtbase.dll, as Windows' API set map resolves them.
+   if (dll.rfind("api-ms-win-crt-", 0) == 0) return "ucrtbase.dll";
++  // Winsock 1.1: the same functions as ws2_32, at the same ordinals.
++  if (dll == "wsock32.dll") return "ws2_32.dll";
+   return dll;
+ }
+ 
+diff --git a/platforms/win32/src/win32/kernel32.cpp b/platforms/win32/src/win32/kernel32.cpp
+index 125a80d..350e2b2 100644
+--- a/platforms/win32/src/win32/kernel32.cpp
++++ b/platforms/win32/src/win32/kernel32.cpp
+@@ -229,6 +229,26 @@ HLE64("kernel32.dll", GetModuleFileNameA, 3) {
+   return uint32_t(s.size());
+ }
+ 
++HLE("kernel32.dll", GetModuleFileNameW, 3) {
++  gaddr mod = Arg(c, 0), buf = Arg(c, 1);
++  uint32_t size = uint32_t(Arg(c, 2));
++  std::string path = GuestExePath();
++  if (mod && mod != g_win32->img.image_base) {
++    std::lock_guard<std::recursive_mutex> l(g_loader_mu);
++    Module* m = LoadedDllAt(mod);
++    if (!m) {
++      SetLastError(kErrorModNotFound);
++      return 0;
++    }
++    path = GuestGameDir() + "\\" +
++           Game().lifted_dlls[size_t(m - g_win32->modules.data())].name;
++  }
++  if (!size) return 0;
++  std::string s = path.substr(0, size - 1);
++  PutWStr(buf, s);
++  return uint32_t(s.size());
++}
++
+ // LoadLibrary(Ex)A/W: lifted DLLs, and the HLE modules.
+ gaddr LoadModule(Ctx& c, const char* api, const std::string& n) {
+   if (Module* m = LiftedDll(n)) {
+@@ -914,6 +934,18 @@ bool TryEnterCs(gaddr cs) {
+ 
+ }  // namespace
+ 
++void AttachStaticDlls(Ctx& c) {
++  std::lock_guard<std::recursive_mutex> l(g_loader_mu);
++  const auto& dlls = Game().lifted_dlls;
++  for (size_t i = 0; i < dlls.size(); i++) {
++    if (!dlls[i].static_import) continue;
++    Module& m = g_win32->modules[i];
++    if (m.refs++) continue;
++    if (!CallDllMain(c, m, kDllProcessAttach))
++      FatalF("static DLL %s: DllMain(PROCESS_ATTACH) failed", m.name.c_str());
++  }
++}
++
+ void EnterCs(gaddr cs) {
+   uint32_t tid = CurrentThread()->tid;
+   uint32_t* lock_count = CsField(cs, Cs().lock_count);
+@@ -1029,6 +1061,78 @@ HLE("kernel32.dll", InterlockedExchange, 2) {
+ 
+ HLE("kernel32.dll", GetTickCount, 0) { return TickCount(); }
+ 
++HLE("kernel32.dll", InterlockedCompareExchange, 3) {
++  GuestSyncPoint sync;
++  uint32_t expected = Arg(c, 2);
++  __atomic_compare_exchange_n(reinterpret_cast<uint32_t*>(GPtr(Arg(c, 0))), &expected,
++                              uint32_t(Arg(c, 1)), false, __ATOMIC_SEQ_CST,
++                              __ATOMIC_SEQ_CST);
++  return expected;  // the initial value, as Windows
++}
++HLE("kernel32.dll", InterlockedExchangeAdd, 2) {
++  GuestSyncPoint sync;
++  return __atomic_fetch_add(reinterpret_cast<uint32_t*>(GPtr(Arg(c, 0))), Arg(c, 1),
++                            __ATOMIC_SEQ_CST);
++}
++
++// SleepEx: as Sleep. Alertable waits would run queued APCs; QueueUserAPC
++// is not modelled yet, so there are none to run.
++HLE("kernel32.dll", SleepEx, 2) {
++  GuestSyncPoint sync;
++  std::this_thread::sleep_for(std::chrono::milliseconds(Arg(c, 0)));
++  return 0;
++}
++HLE("kernel32.dll", QueueUserAPC, 3) {
++  WarnF("QueueUserAPC(%08X, %08X, %08X): APCs not modelled, dropped\n",
++        uint32_t(Arg(c, 0)), uint32_t(Arg(c, 1)), uint32_t(Arg(c, 2)));
++  return 0;
++}
++HLE("kernel32.dll", SetThreadIdealProcessor, 2) { return 0; }  // the previous one
++
++// Toolhelp module walk: no modules listed (the game looks for injected DLLs).
++HLE("kernel32.dll", Module32First, 2) {
++  SetLastError(18);  // ERROR_NO_MORE_FILES
++  return 0;
++}
++HLE("kernel32.dll", Module32Next, 2) {
++  SetLastError(18);
++  return 0;
++}
++
++// ---- string comparison (ASCII case folding, as the C locale) -----------------
++namespace {
++std::string CmpArg(gaddr p, int32_t n, bool wide) {
++  if (!p) return {};
++  if (n < 0) return wide ? Narrow(GWStr(p)) : GStr(p);
++  std::string s;
++  for (int32_t i = 0; i < n; i++) {
++    uint32_t ch = wide ? Rd16(p + 2 * uint32_t(i)) : Rd8(p + uint32_t(i));
++    s += char(ch < 0x80 ? ch : '?');
++  }
++  return s;
++}
++uint32_t Compare3(std::string a, std::string b, bool fold) {
++  if (fold) {
++    a = Lower(a);
++    b = Lower(b);
++  }
++  int r = a.compare(b);
++  return r < 0 ? 1 : r == 0 ? 2 : 3;  // CSTR_LESS_THAN, CSTR_EQUAL, CSTR_GREATER_THAN
++}
++}  // namespace
++HLE("kernel32.dll", CompareStringA, 6) {
++  return Compare3(CmpArg(Arg(c, 2), int32_t(Arg(c, 3)), false),
++                  CmpArg(Arg(c, 4), int32_t(Arg(c, 5)), false), Arg(c, 1) & 1);
++}
++HLE("kernel32.dll", CompareStringW, 6) {
++  return Compare3(CmpArg(Arg(c, 2), int32_t(Arg(c, 3)), true),
++                  CmpArg(Arg(c, 4), int32_t(Arg(c, 5)), true), Arg(c, 1) & 1);
++}
++HLE("kernel32.dll", lstrcmpiW, 2) {
++  int r = Lower(Narrow(GWStr(Arg(c, 0)))).compare(Lower(Narrow(GWStr(Arg(c, 1)))));
++  return uint32_t(r < 0 ? -1 : r > 0 ? 1 : 0);
++}
++
+ HLE64("kernel32.dll", QueryPerformanceFrequency, 1) {
+   Wr64(Arg(c, 0), 10000000);
+   return 1;
+diff --git a/platforms/win32/src/win32/kernel32_file.cpp b/platforms/win32/src/win32/kernel32_file.cpp
+index e5c3fd3..f9e9d7e 100644
+--- a/platforms/win32/src/win32/kernel32_file.cpp
++++ b/platforms/win32/src/win32/kernel32_file.cpp
+@@ -813,6 +813,192 @@ HLE("kernel32.dll", GetDiskFreeSpaceExA, 4) {
+   return 1;
+ }
+ 
++// ---- wide forms and the rest of what FIFA 12 and msvcr90 import ------------
++
++// A string into a WCHAR buffer of `size` characters: its length, or the
++// size needed (NUL included) if it does not fit.
++uint32_t CopyOutW(gaddr buf, uint32_t size, const std::string& s) {
++  if (s.size() + 1 > size) return uint32_t(s.size() + 1);
++  PutWStr(buf, s);
++  return uint32_t(s.size());
++}
++
++HLE("kernel32.dll", GetDiskFreeSpaceA, 5) {
++  // 8 GiB free of 64 GiB: 4 KiB clusters (8 sectors of 512 bytes).
++  if (Arg(c, 1)) Wr32(Arg(c, 1), 8);
++  if (Arg(c, 2)) Wr32(Arg(c, 2), 512);
++  if (Arg(c, 3)) Wr32(Arg(c, 3), (8u << 30) / 4096);
++  if (Arg(c, 4)) Wr32(Arg(c, 4), uint32_t((64ull << 30) / 4096));
++  return 1;
++}
++HLE("kernel32.dll", GetLogicalDrives, 0) { return 1u << 2; }  // C:
++HLE("kernel32.dll", GetDriveTypeW, 1) { return 3; }           // DRIVE_FIXED
++
++HLE("kernel32.dll", GetFileSizeEx, 2) {
++  int fd = FdOf(Arg(c, 0));
++  struct stat st;
++  if (fd < 0 || fstat(fd, &st) != 0) {
++    SetLastError(kErrorInvalidHandle);
++    return 0;
++  }
++  Wr64(Arg(c, 1), uint64_t(st.st_size));
++  return 1;
++}
++
++HLE("kernel32.dll", MoveFileW, 2) {
++  return MoveFile(WidePath(Arg(c, 0)), WidePath(Arg(c, 1)), false);
++}
++
++HLE("kernel32.dll", GetCurrentDirectoryW, 2) {
++  return CopyOutW(Arg(c, 1), Arg(c, 0), GuestCurrentDir());
++}
++
++HLE("kernel32.dll", GetFullPathNameW, 4) {
++  std::string full = AbsGuest(WidePath(Arg(c, 0)));
++  uint32_t size = Arg(c, 1), buf = Arg(c, 2), filepart = Arg(c, 3);
++  uint32_t r = CopyOutW(buf, size, full);
++  if (r == full.size() && filepart) {
++    size_t s = full.find_last_of('\\');
++    Wr32(filepart, s == std::string::npos || s + 1 == full.size()
++                       ? 0
++                       : buf + 2 * uint32_t(s + 1));
++  }
++  return r;
++}
++
++HLE("kernel32.dll", GetLongPathNameW, 3) {
++  return CopyOutW(Arg(c, 1), Arg(c, 2), WidePath(Arg(c, 0)));
++}
++
++HLE("kernel32.dll", GetWindowsDirectoryW, 2) {
++  return CopyOutW(Arg(c, 0), Arg(c, 1), "C:\\WINDOWS");
++}
++HLE("kernel32.dll", GetSystemWindowsDirectoryW, 2) {
++  return CopyOutW(Arg(c, 0), Arg(c, 1), "C:\\WINDOWS");
++}
++HLE("kernel32.dll", GetSystemDirectoryW, 2) {
++  return CopyOutW(Arg(c, 0), Arg(c, 1), "C:\\WINDOWS\\system32");
++}
++
++// WIN32_FIND_DATAW: the A layout up to cFileName (offset 44), which is
++// WCHAR[260], then cAlternateFileName WCHAR[14]: 592 bytes.
++void FillFindDataW(uint32_t fd, const std::string& host_dir, const std::string& name) {
++  struct stat st{};
++  stat((host_dir + "/" + name).c_str(), &st);
++  std::memset(GPtr(fd), 0, 592);
++  Wr32(fd + 0, AttributesOf(st, name));
++  PutFileTime(fd + 4, platform::StatModifyTime(st));
++  PutFileTime(fd + 12, platform::StatAccessTime(st));
++  PutFileTime(fd + 20, platform::StatModifyTime(st));
++  Wr32(fd + 28, uint32_t(uint64_t(st.st_size) >> 32));
++  Wr32(fd + 32, uint32_t(st.st_size));
++  PutWStr(fd + 44, name.substr(0, 259));
++}
++
++HLE("kernel32.dll", FindFirstFileW, 2) {
++  std::string pattern = AbsGuest(WidePath(Arg(c, 0)));
++  size_t s = pattern.find_last_of('\\');
++  std::string gdir = pattern.substr(0, s), mask = pattern.substr(s + 1);
++  if (gdir.size() == 2) gdir += '\\';
++  auto f = std::make_shared<FindObject>();
++  std::set<std::string> seen;
++  for (const std::string& hdir : HostDirs(gdir)) {
++    DIR* d = opendir(hdir.c_str());
++    if (!d) continue;
++    while (dirent* e = readdir(d)) {
++      std::string ln = Lower(e->d_name);
++      if (MatchFileMask(mask, e->d_name) && seen.insert(ln).second)
++        f->entries.push_back({hdir, e->d_name});
++    }
++    closedir(d);
++  }
++  if (f->entries.empty()) {
++    SetLastError(kErrorFileNotFound);
++    return kInvalidHandle;
++  }
++  FillFindDataW(Arg(c, 1), f->entries[0].first, f->entries[0].second);
++  f->next = 1;
++  return NewHandle(f);
++}
++
++HLE("kernel32.dll", FindNextFileW, 2) {
++  auto o = GetHandle(Arg(c, 0));
++  if (!o || o->type != KObject::Type::Find) {
++    SetLastError(kErrorInvalidHandle);
++    return 0;
++  }
++  auto* f = static_cast<FindObject*>(o.get());
++  if (f->next >= f->entries.size()) {
++    SetLastError(kErrorNoMoreFiles);
++    return 0;
++  }
++  const auto& [hdir, name] = f->entries[f->next++];
++  FillFindDataW(Arg(c, 1), hdir, name);
++  return 1;
++}
++
++
++// ---- consoles: none (msvcr90 asks before writing stdout; "not a console"
++// makes it use WriteFile, which reaches the host's stdout) -----------------
++HLE("kernel32.dll", GetConsoleMode, 2) {
++  SetLastError(kErrorInvalidHandle);
++  return 0;
++}
++HLE("kernel32.dll", SetConsoleMode, 2) {
++  SetLastError(kErrorInvalidHandle);
++  return 0;
++}
++HLE("kernel32.dll", GetConsoleCP, 0) { return 437; }
++HLE("kernel32.dll", GetConsoleOutputCP, 0) { return 437; }
++HLE("kernel32.dll", GetNumberOfConsoleInputEvents, 2) { return 0; }
++HLE("kernel32.dll", PeekConsoleInputA, 4) { return 0; }
++HLE("kernel32.dll", ReadConsoleInputA, 4) { return 0; }
++HLE("kernel32.dll", ReadConsoleInputW, 4) { return 0; }
++HLE("kernel32.dll", ReadConsoleA, 5) { return 0; }
++HLE("kernel32.dll", ReadConsoleW, 5) { return 0; }
++HLE("kernel32.dll", WriteConsoleA, 5) {
++  std::fwrite(GPtr(Arg(c, 1)), 1, Arg(c, 2), stdout);
++  if (Arg(c, 3)) Wr32(Arg(c, 3), Arg(c, 2));
++  return 1;
++}
++HLE("kernel32.dll", WriteConsoleW, 5) {
++  for (uint32_t i = 0; i < Arg(c, 2); i++) std::fputc(char(Rd16(Arg(c, 1) + 2 * i)), stdout);
++  if (Arg(c, 3)) Wr32(Arg(c, 3), Arg(c, 2));
++  return 1;
++}
++HLE("kernel32.dll", Beep, 2) { return 1; }
++
++// ---- the rest of msvcr90's kernel32 imports ---------------------------------
++HLE("kernel32.dll", HeapValidate, 3) { return 1; }
++HLE("kernel32.dll", HeapCompact, 2) { return 1u << 20; }
++HLE("kernel32.dll", HeapWalk, 2) {
++  SetLastError(259);  // ERROR_NO_MORE_ITEMS
++  return 0;
++}
++HLE("kernel32.dll", LockFile, 5) { return 1; }
++HLE("kernel32.dll", UnlockFile, 5) { return 1; }
++HLE("kernel32.dll", SetFileTime, 4) { return 1; }
++HLE("kernel32.dll", SetLocalTime, 1) { return 0; }
++HLE("kernel32.dll", LocalFileTimeToFileTime, 2) {
++  // The host's UTC offset, as FileTimeToLocalFileTime's inverse.
++  time_t now = time(nullptr);
++  struct tm lt;
++  localtime_r(&now, &lt);
++  Wr64(Arg(c, 1), Rd64(Arg(c, 0)) - int64_t(lt.tm_gmtoff) * 10000000);
++  return 1;
++}
++HLE("kernel32.dll", CreatePipe, 4) {
++  SetLastError(kErrorInvalidHandle);
++  return 0;
++}
++HLE("kernel32.dll", PeekNamedPipe, 6) {
++  SetLastError(kErrorInvalidHandle);
++  return 0;
++}
++HLE("kernel32.dll", GetExitCodeProcess, 2) {
++  SetLastError(kErrorInvalidHandle);
++  return 0;
++}
+ }  // namespace
+ }  // namespace hle
+ }  // namespace recomp
+diff --git a/platforms/win32/src/win32/kernel32_state.h b/platforms/win32/src/win32/kernel32_state.h
+index 4bdf79c..16656c3 100644
+--- a/platforms/win32/src/win32/kernel32_state.h
++++ b/platforms/win32/src/win32/kernel32_state.h
+@@ -111,4 +111,11 @@ void OnGuestThreadFinished(uint32_t tid, uint32_t exit_code);
+ // timers). False if `h` is not an event.
+ bool SignalEventHandle(uint32_t h, bool pulse);
+ 
++namespace hle {
++// Runs DllMain(PROCESS_ATTACH) of every static-import lifted DLL
++// (GameConfig::LiftedDll::static_import), in list order, on the main
++// thread before the EXE's entry point. Fatal if one fails.
++void AttachStaticDlls(Ctx& c);
++}  // namespace hle
++
+ }  // namespace recomp
+diff --git a/platforms/win32/src/win32/kernel32_sync.cpp b/platforms/win32/src/win32/kernel32_sync.cpp
+index 2e116d8..10059e9 100644
+--- a/platforms/win32/src/win32/kernel32_sync.cpp
++++ b/platforms/win32/src/win32/kernel32_sync.cpp
+@@ -294,6 +294,58 @@ HLE64("kernel32.dll", ResetEvent, 1) {
+   return 1;
+ }
+ 
++// ---- Winsock events (ws2_32): manual-reset kernel events, so EA's DirtySock
++// service thread can wait on a CreateEvent event and socket events in one
++// WSAWaitForMultipleEvents call. FIFA 12 runs offline: no socket ever
++// signals one, only the game's own SetEvent calls do.
++HLE("ws2_32.dll", WSACreateEvent, 0) {
++  return NewHandle(std::make_shared<EventObject>(true, false));
++}
++HLE("ws2_32.dll", WSASetEvent, 1) {
++  GuestSyncPoint sync;
++  return SignalEventHandle(uint32_t(Arg(c, 0)), false) ? 1 : 0;
++}
++HLE("ws2_32.dll", WSAResetEvent, 1) {
++  GuestSyncPoint sync;
++  auto e = std::dynamic_pointer_cast<EventObject>(GetHandle(Arg(c, 0)));
++  if (!e) return 0;
++  std::lock_guard<std::mutex> l(g_wait_mu);
++  e->signalled = false;
++  return 1;
++}
++HLE("ws2_32.dll", WSACloseEvent, 1) { return CloseHandleValue(uint32_t(Arg(c, 0))) ? 1 : 0; }
++// WSA_WAIT_EVENT_0 / WSA_WAIT_TIMEOUT / WSA_WAIT_FAILED are WAIT_OBJECT_0,
++// WAIT_TIMEOUT and WAIT_FAILED; the alertable flag (APCs) is not modelled.
++HLE("ws2_32.dll", WSAWaitForMultipleEvents, 5) {
++  GuestSyncPoint sync;
++  uint32_t n = uint32_t(Arg(c, 0));
++  gaddr arr = Arg(c, 1);
++  std::vector<std::shared_ptr<Waitable>> objs;
++  for (uint32_t i = 0; i < n; i++) {
++    auto w = AsWaitable(Rd32(arr + 4 * i));
++    if (!w) {
++      SetLastError(kErrorInvalidHandle);
++      return kWaitFailed;
++    }
++    objs.push_back(w);
++  }
++  return WaitObjects(objs, Arg(c, 2) != 0, Arg(c, 3));
++}
++
++// GetExitCodeThread: STILL_ACTIVE (259) until the thread has finished.
++HLE("kernel32.dll", GetExitCodeThread, 2) {
++  uint32_t h = Arg(c, 0);
++  std::shared_ptr<KObject> o = h >= 0xFFFFFFF0u ? PseudoHandle(h) : GetHandle(h);
++  auto t = std::dynamic_pointer_cast<ThreadObject>(o);
++  if (!t) {
++    SetLastError(kErrorInvalidHandle);
++    return 0;
++  }
++  std::lock_guard<std::mutex> l(g_wait_mu);
++  Wr32(Arg(c, 1), t->finished ? t->exit_code : 259u);
++  return 1;
++}
++
+ // ---- mutexes ----------------------------------------------------------------
+ 
+ // bInitialOwner applies only to a mutex this call creates: one that
+diff --git a/platforms/win32/src/win32/process.cpp b/platforms/win32/src/win32/process.cpp
+index 78e8890..5030f09 100644
+--- a/platforms/win32/src/win32/process.cpp
++++ b/platforms/win32/src/win32/process.cpp
+@@ -150,19 +150,47 @@ const PeImage* ImageAt(gaddr va) {
+   return nullptr;
+ }
+ 
++// IAT value for dll!name: the export of a static-import lifted DLL that is
++// already mapped (GameConfig::LiftedDll::static_import), else the HLE
++// handler's thunk. "#N" names an ordinal.
++gaddr BindStaticOrHle(const std::string& dll, const std::string& name) {
++  if (g_win32) {
++    const std::string n = hle::NormaliseDll(dll);
++    const auto& dlls = g_win32->game.lifted_dlls;
++    for (size_t i = 0; i < g_win32->modules.size() && i < dlls.size(); i++) {
++      const Module& m = g_win32->modules[i];
++      if (!dlls[i].static_import || m.name != n || !m.img.image_size) continue;
++      const bool by_ordinal = !name.empty() && name[0] == '#';
++      const uint32_t ord = by_ordinal ? uint32_t(std::stoul(name.substr(1))) : 0;
++      for (const PeExport& e : m.img.exports)
++        if (by_ordinal ? e.ordinal == ord : e.name == name) return e.va;
++      break;  // not exported (or forwarded): the HLE handler, if any
++    }
++    // ucrtbase imports (Wine's DLLs) without a handler of their own: the
++    // same function of the game's msvcr90.dll, when it is lifted.
++    if ((n == "ucrtbase.dll" || (n == "ntdll.dll" && name == "_vsnprintf")) &&
++        !hle::HasHandler(n, name) && !hle::IsDataExport(n, name))
++      for (size_t i = 0; i < g_win32->modules.size() && i < dlls.size(); i++) {
++        const Module& m = g_win32->modules[i];
++        if (!dlls[i].static_import || m.name != "msvcr90.dll" || !m.img.image_size) continue;
++        for (const PeExport& e : m.img.exports)
++          if (e.name == name) return e.va;
++      }
++  }
++  return hle::ImportThunk(dll, name);
++}
++
+ void MapModule(Module& m) {
+   Process& p = *g_proc;
+   if (m.img.image_size) p.mem.Decommit(m.img.image_base, m.img.image_size);
+   std::string err;
+-  if (!m.img.Load(m.host_path, p.mem, &err, m.base, hle::ImportThunk))
++  if (!m.img.Load(m.host_path, p.mem, &err, m.base, BindStaticOrHle))
+     FatalF("lifted DLL %s: %s", m.name.c_str(), err.c_str());
+-  // Windows XP did not set up static TLS for LoadLibrary'd DLLs either,
+-  // so 32-bit DLLs of that era have none. x64 ones get a slot of their own
+-  // after the EXE's (slot 0), kept across remaps.
++  // Static TLS of a lifted DLL (Vista and later set it up for LoadLibrary'd
++  // DLLs too; FIFA 12's dlc DLLs have it): a slot of its own after the
++  // EXE's (slot 0), kept across remaps. Every thread gets the block, since
++  // all lifted DLLs are mapped before the first thread starts (InitTeb).
+   if (m.img.has_tls) {
+-    if (!p.x64)
+-      FatalF("lifted DLL %s has static TLS (__declspec(thread)): not supported",
+-             m.name.c_str());
+     CheckNoTlsCallbacks(m.img, m.name);
+     if (m.tls_index < 0) {
+       int next = 1;
+@@ -188,15 +216,20 @@ int RunProcess(const win32::GameConfig& game, const std::string& exe_path,
+   p.pump_events = PumpHostEvents;
+   w.game_args = game_args;
+   std::string err;
+-  if (!w.img.Load(exe_path, p.mem, &err, 0, hle::ImportThunk))
+-    FatalF("%s", err.c_str());
++  // modules[i] stays lifted_dlls[i]. Static-import DLLs are mapped first,
++  // in list order, so the EXE (and later DLLs) bind to their exports.
+   for (const auto& d : game.lifted_dlls) {
+     Module& m = w.modules.emplace_back();
+     m.name = hle::NormaliseDll(d.name);
+     m.host_path = HostPath(GuestGameDir() + "\\" + d.name);
+     m.base = d.base;
+-    MapModule(m);
+   }
++  for (size_t i = 0; i < w.modules.size(); i++)
++    if (game.lifted_dlls[i].static_import) MapModule(w.modules[i]);
++  if (!w.img.Load(exe_path, p.mem, &err, 0, BindStaticOrHle))
++    FatalF("%s", err.c_str());
++  for (size_t i = 0; i < w.modules.size(); i++)
++    if (!game.lifted_dlls[i].static_import) MapModule(w.modules[i]);
+ 
+   if (p.x64) {
+     // Everything above 4 GiB, below the TEBs.
+@@ -250,7 +283,10 @@ int RunProcess(const win32::GameConfig& game, const std::string& exe_path,
+ 
+   Thread* main = CreateGuestThread(w.img.stack_reserve);
+   RegisterMainThread(main);
+-  return int(RunMainThread(main, [&](Ctx& c) { return CallGuest(c, w.img.entry, {}); }));
++  return int(RunMainThread(main, [&](Ctx& c) {
++    hle::AttachStaticDlls(c);
++    return CallGuest(c, w.img.entry, {});
++  }));
+ }
+ 
+ }  // namespace recomp
+diff --git a/platforms/win32/src/win32/process.h b/platforms/win32/src/win32/process.h
+index b95bb79..abd504b 100644
+--- a/platforms/win32/src/win32/process.h
++++ b/platforms/win32/src/win32/process.h
+@@ -75,6 +75,11 @@ struct GameConfig : recomp::GameConfig {
+   struct LiftedDll {
+     std::string name;   // file name, e.g. "game.dll"
+     uint32_t base = 0;  // the lifter's --base for it; 0 = preferred base
++    // A DLL the EXE (or an earlier static DLL) imports statically, such as
++    // the game's own msvcr90.dll: mapped before the EXE, its exports bound
++    // into the importers' IATs ahead of the HLE handlers, and its DllMain
++    // run at startup in list order, before the EXE's entry point.
++    bool static_import = false;
+   };
+   std::vector<LiftedDll> lifted_dlls;
+ };
+diff --git a/platforms/win32/src/win32/shell_net.cpp b/platforms/win32/src/win32/shell_net.cpp
+index 7a3abeb..9df63fe 100644
+--- a/platforms/win32/src/win32/shell_net.cpp
++++ b/platforms/win32/src/win32/shell_net.cpp
+@@ -14,6 +14,7 @@
+ #include <string>
+ 
+ #include "runtime/log.h"
++#include "win32/com.h"
+ #include "win32/hle.h"
+ #include "win32/kernel32_state.h"
+ #include "win32/win32.h"
+@@ -181,4 +182,87 @@ HLE64("shell32.dll", CommandLineToArgvW, 2) {
+   return block;
+ }
+ 
++
++// ---- the Windows 95-era folder API (FIFA 12: My Documents) ------------------
++// A PIDL here is an 8-byte guest block: 'RPID', then the CSIDL. It is
++// freed through the shell's IMalloc, as the caller does with a real one.
++namespace {
++constexpr uint32_t kPidlMagic = 0x44495052;  // "RPID"
++struct ShellMalloc : com::Object {};
++uint32_t g_shell_malloc = 0;
++}  // namespace
++
++HLE("shell32.dll", SHGetSpecialFolderLocation, 3) {
++  uint32_t csidl = Arg(c, 1), out = Arg(c, 2);
++  if (FolderFor(csidl).empty()) {
++    WarnF("SHGetSpecialFolderLocation(CSIDL %X): unknown folder\n", csidl);
++    Wr32(out, 0);
++    return win32::kEInvalidArg;
++  }
++  gaddr pidl = HeapAllocProcess(8, true);
++  Wr32(pidl, kPidlMagic);
++  Wr32(pidl + 4, csidl);
++  Wr32(out, uint32_t(pidl));
++  return 0;  // S_OK
++}
++
++HLE_NAMED("shell32.dll", "SHGetPathFromIDList", Shell32GetPathFromIDList, 2) {
++  gaddr pidl = Arg(c, 0), out = Arg(c, 1);
++  if (!pidl || Rd32(pidl) != kPidlMagic) return 0;
++  std::string p = FolderFor(Rd32(pidl + 4));
++  if (p.empty()) return 0;
++  MakeDirs(HostPath(p));
++  PutStr(out, p);
++  return 1;
++}
++HLE_NAMED("shell32.dll", "SHGetPathFromIDListA", Shell32GetPathFromIDListA, 2) {
++  gaddr pidl = Arg(c, 0), out = Arg(c, 1);
++  if (!pidl || Rd32(pidl) != kPidlMagic) return 0;
++  std::string p = FolderFor(Rd32(pidl + 4));
++  if (p.empty()) return 0;
++  MakeDirs(HostPath(p));
++  PutStr(out, p);
++  return 1;
++}
++
++HLE("shell32.dll", SHGetMalloc, 1) {
++  if (!g_shell_malloc)
++    g_shell_malloc = com::Publish(
++        std::make_shared<ShellMalloc>(),
++        com::Vtable("shell32.dll", "IMalloc",
++                    {"QueryInterface", "AddRef", "Release", "Alloc", "Realloc", "Free",
++                     "GetSize", "DidAlloc", "HeapMinimize"}));
++  Wr32(Arg(c, 0), g_shell_malloc);
++  return 0;
++}
++// The shell allocator lives for the process: AddRef/Release only count.
++HLE_NAMED("shell32.dll", "IMalloc::QueryInterface", IMallocQueryInterface, 3) {
++  Wr32(Arg(c, 2), uint32_t(Arg(c, 0)));
++  return 0;
++}
++HLE_NAMED("shell32.dll", "IMalloc::AddRef", IMallocAddRef, 1) { return 2; }
++HLE_NAMED("shell32.dll", "IMalloc::Release", IMallocRelease, 1) { return 1; }
++HLE_NAMED("shell32.dll", "IMalloc::Alloc", IMallocAlloc, 2) {
++  return HeapAllocProcess(Arg(c, 1), false);
++}
++HLE_NAMED("shell32.dll", "IMalloc::Free", IMallocFree, 2) {
++  if (Arg(c, 1)) HeapFreeProcess(Arg(c, 1));
++  return 0;
++}
++HLE_NAMED("shell32.dll", "IMalloc::Realloc", IMallocRealloc, 3) {
++  WarnF("IMalloc::Realloc: not modelled\n");
++  return 0;
++}
++HLE_NAMED("shell32.dll", "IMalloc::GetSize", IMallocGetSize, 2) { return 0xFFFFFFFFu; }
++HLE_NAMED("shell32.dll", "IMalloc::DidAlloc", IMallocDidAlloc, 2) { return 0xFFFFFFFFu; }
++HLE_NAMED("shell32.dll", "IMalloc::HeapMinimize", IMallocHeapMinimize, 1) { return 0; }
++
++// ShellExecuteA: FIFA opens web pages (EA's sites). Not opened: logged,
++// and reported as done (a value above 32).
++HLE("shell32.dll", ShellExecuteA, 6) {
++  WarnF("ShellExecuteA(%s, %s): not opened\n", GStr(Arg(c, 1)).c_str(),
++        Arg(c, 2) ? GStr(Arg(c, 2)).c_str() : "");
++  return 42;
++}
++
+ }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/ucrt32.cpp b/platforms/win32/src/win32/ucrt32.cpp
+new file mode 100644
+index 0000000..a286900
+--- /dev/null
++++ b/platforms/win32/src/win32/ucrt32.cpp
+@@ -0,0 +1,93 @@
++// ucrtbase for 32-bit guests that bring their own msvcr90.dll (FIFA 12 with
++// Wine's d3dx9_41.dll): imports msvcr90 also exports bind to msvcr90's own
++// code (process.cpp, BindStaticOrHle); these are the UCRT-only ones.
++// cdecl; doubles are two stack slots, float and double results go in st0.
++
++#include <cmath>
++#include <cstring>
++#include <string>
++
++#include "runtime/log.h"
++#include "win32/hle.h"
++#include "win32/kernel32_state.h"
++#include "win32/process.h"
++#include "x86/x87.h"
++
++namespace recomp::hle {
++namespace {
++
++double D(const Ctx& c, int slot) {
++  uint64_t b = uint64_t(Arg(c, slot + 1)) << 32 | uint32_t(Arg(c, slot));
++  double v;
++  std::memcpy(&v, &b, 8);
++  return v;
++}
++float F(const Ctx& c, int slot) {
++  uint32_t b = uint32_t(Arg(c, slot));
++  float v;
++  std::memcpy(&v, &b, 4);
++  return v;
++}
++uint64_t St0(Ctx& c, double v) {
++  uint64_t b;
++  std::memcpy(&b, &v, 8);
++  x87::LoadF64(c.fpu, b);
++  return 0;
++}
++
++// An export of the game's msvcr90.dll (a static-import lifted DLL).
++gaddr Msvcr90(const char* name) {
++  for (const Module& m : g_win32->modules)
++    if (m.name == "msvcr90.dll")
++      for (const PeExport& e : m.img.exports)
++        if (e.name == name) return e.va;
++  FatalF("ucrt32: msvcr90.dll!%s not found", name);
++}
++
++uint64_t Class(double v) {
++  switch (std::fpclassify(v)) {
++    case FP_INFINITE: return 1;
++    case FP_NAN: return 2;
++    case FP_NORMAL: return uint32_t(-1);
++    case FP_SUBNORMAL: return uint32_t(-2);
++    default: return 0;
++  }
++}
++
++}  // namespace
++
++// stdin, stdout, stderr: msvcr90's _iob entries (32-byte FILEs).
++HLE("ucrtbase.dll", __acrt_iob_func, kCdecl) {
++  static const gaddr iob = Msvcr90("_iob");
++  return iob + 32 * (Arg(c, 0) & 3);
++}
++
++// __stdio_common_vsprintf(u64 options, buf, count, fmt, locale, va_list):
++// msvcr90's _vscprintf and _vsnprintf. With
++// _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR (bit 1) a truncated
++// result returns the full length, as C99 snprintf; otherwise -1.
++HLE("ucrtbase.dll", __stdio_common_vsprintf, kCdecl) {
++  const uint32_t options = uint32_t(Arg(c, 0));
++  const gaddr buf = Arg(c, 2), fmt = Arg(c, 4), va = Arg(c, 6);
++  const uint32_t count = uint32_t(Arg(c, 3));
++  static const gaddr vscprintf = Msvcr90("_vscprintf");
++  static const gaddr vsnprintf = Msvcr90("_vsnprintf");
++  const int32_t n = int32_t(CallGuest(c, vscprintf, {fmt, va}));
++  if (n < 0) return uint32_t(n);
++  if (buf && count) {
++    CallGuest(c, vsnprintf, {buf, count, fmt, va});
++    Wr8(buf + std::min<uint32_t>(uint32_t(n), count - 1), 0);
++  }
++  if (uint32_t(n) < count || (options & 2)) return uint32_t(n);
++  return buf ? 0xFFFFFFFFu : uint32_t(n);
++}
++
++HLE("ucrtbase.dll", _dclass, kCdecl) { return Class(D(c, 0)); }
++HLE("ucrtbase.dll", _fdclass, kCdecl) { return Class(F(c, 0)); }
++HLE("ucrtbase.dll", fmax, kCdecl) { return St0(c, std::fmax(D(c, 0), D(c, 2))); }
++HLE("ucrtbase.dll", fmin, kCdecl) { return St0(c, std::fmin(D(c, 0), D(c, 2))); }
++HLE("ucrtbase.dll", log2, kCdecl) { return St0(c, std::log2(D(c, 0))); }
++HLE("ucrtbase.dll", rintf, kCdecl) { return St0(c, double(std::rint(F(c, 0)))); }
++HLE("ucrtbase.dll", lrint, kCdecl) { return uint32_t(int32_t(std::lrint(D(c, 0)))); }
++
++}  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/user32_input.cpp b/platforms/win32/src/win32/user32_input.cpp
+index 4aa597a..dec3e62 100644
+--- a/platforms/win32/src/win32/user32_input.cpp
++++ b/platforms/win32/src/win32/user32_input.cpp
+@@ -191,6 +191,37 @@ HLE("user32.dll", MapVirtualKeyA, 2) {
+   return 0;
+ }
+ 
++// MapVirtualKeyExA: as MapVirtualKeyA; the layout (HKL) is ignored.
++HLE("user32.dll", MapVirtualKeyExA, 3) {
++  uint32_t code = Arg(c, 0), type = Arg(c, 1);
++  switch (type) {
++    case 0: {  // MAPVK_VK_TO_VSC
++      bool ext;
++      return ScanCodeForVk(uint8_t(code), &ext);
++    }
++    case 1:    // MAPVK_VSC_TO_VK
++    case 3: {  // MAPVK_VSC_TO_VK_EX
++      const KeyDef* k = BySc(uint8_t(code), false);
++      if (!k) return 0;
++      if (type == 3) {
++        if (code == 0x2A) return 0xA0;
++        if (code == 0x36) return 0xA1;
++        if (code == 0x1D) return 0xA2;
++        if (code == 0x38) return 0xA4;
++      }
++      return k->vk;
++    }
++    case 2: {  // MAPVK_VK_TO_CHAR: unshifted, letters upper case
++      if (code >= 'A' && code <= 'Z') return code;
++      for (const auto& n : kNumpadVk)
++        if (n.vk == code) return code == 0x6E ? '.' : '0' + (code - 0x60);
++      const KeyDef* k = ByVk(uint8_t(code));
++      return k && k->ch ? uint32_t(uint8_t(k->ch)) : 0;
++    }
++  }
++  return 0;
++}
++
+ HLE("user32.dll", VkKeyScanA, 1) {
+   char ch = char(Arg(c, 0));
+   for (const auto& k : kKeys) {
+diff --git a/platforms/win32/src/win32/user32_window.cpp b/platforms/win32/src/win32/user32_window.cpp
+index d72bda4..b9cd20a 100644
+--- a/platforms/win32/src/win32/user32_window.cpp
++++ b/platforms/win32/src/win32/user32_window.cpp
+@@ -1514,6 +1514,52 @@ HLE("user32.dll", GetClientRect, 2) {
+   return 1;
+ }
+ 
++// WINDOWINFO (60 bytes): the window and client rects (the same: windows
++// here have no frame), styles, and the window's active state.
++HLE("user32.dll", GetWindowInfo, 2) {
++  uint32_t hwnd = Arg(c, 0), wi = Arg(c, 1);
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  Window* w = Win(hwnd);
++  if (!w) return 0;
++  std::memset(GPtr(wi + 4), 0, 56);
++  for (uint32_t rc : {wi + 4, wi + 20}) {
++    Wr32(rc, uint32_t(w->x));
++    Wr32(rc + 4, uint32_t(w->y));
++    Wr32(rc + 8, uint32_t(w->x + w->w));
++    Wr32(rc + 12, uint32_t(w->y + w->h));
++  }
++  Wr32(wi + 36, w->style);
++  Wr32(wi + 40, w->exstyle);
++  Wr32(wi + 44, 1);  // WS_ACTIVECAPTION
++  Wr16(wi + 58, 0x0400);  // wCreatorVersion
++  return 1;
++}
++
++HLE("user32.dll", SetRect, 5) {
++  uint32_t rc = Arg(c, 0);
++  if (!rc) return 0;
++  for (int i = 0; i < 4; i++) Wr32(rc + 4 * i, Arg(c, 1 + i));
++  return 1;
++}
++
++// IntersectRect(dst, a, b): empty (all zero) when they do not overlap.
++HLE("user32.dll", IntersectRect, 3) {
++  uint32_t d = Arg(c, 0), a = Arg(c, 1), b = Arg(c, 2);
++  int32_t l = std::max(int32_t(Rd32(a)), int32_t(Rd32(b)));
++  int32_t t = std::max(int32_t(Rd32(a + 4)), int32_t(Rd32(b + 4)));
++  int32_t r = std::min(int32_t(Rd32(a + 8)), int32_t(Rd32(b + 8)));
++  int32_t btm = std::min(int32_t(Rd32(a + 12)), int32_t(Rd32(b + 12)));
++  if (l >= r || t >= btm) {
++    for (int i = 0; i < 4; i++) Wr32(d + 4 * i, 0);
++    return 0;
++  }
++  Wr32(d, uint32_t(l));
++  Wr32(d + 4, uint32_t(t));
++  Wr32(d + 8, uint32_t(r));
++  Wr32(d + 12, uint32_t(btm));
++  return 1;
++}
++
+ HLE("user32.dll", GetWindowRect, 2) {
+   uint32_t hwnd = Arg(c, 0), rc = Arg(c, 1);
+   if (hwnd == 0x00010000) {  // desktop
+diff --git a/platforms/win32/src/win32/ws2_32.cpp b/platforms/win32/src/win32/ws2_32.cpp
+index 3e3ae1f..3a3c198 100644
+--- a/platforms/win32/src/win32/ws2_32.cpp
++++ b/platforms/win32/src/win32/ws2_32.cpp
+@@ -279,4 +279,81 @@ HLE64("ws2_32.dll", inet_ntop, 4) {
+   return Arg(c, 2);
+ }
+ 
++// ---- offline (FIFA 12): the rest of Winsock 1.1/2 as "network unreachable".
++// Startup, events and the plain helpers work; nothing ever connects, so the
++// game falls back to its offline mode. Ordinals are wsock32's/ws2_32's.
++constexpr uint32_t kWsaENotConn = 10057, kWsaHostNotFound = 11001;
++#define RECOMP_WS2_FAIL(ord, name, nargs, err)                                     \
++  RECOMP_WS2(ord, name, nargs) {                                                    \
++    t_wsa_error = err;                                                              \
++    return kSocketError;                                                            \
++  }
++RECOMP_WS2_FAIL(1, accept, 3, kWsaENetDown)
++RECOMP_WS2_FAIL(4, connect, 3, kWsaENetUnreach)
++RECOMP_WS2_FAIL(5, getpeername, 3, kWsaENotConn)
++RECOMP_WS2_FAIL(6, getsockname, 3, kWsaEInval)
++RECOMP_WS2_FAIL(13, listen, 2, kWsaENetDown)
++RECOMP_WS2_FAIL(16, recv, 4, kWsaENotConn)
++RECOMP_WS2_FAIL(19, send, 4, kWsaENotConn)
++RECOMP_WS2(7, getsockopt, 5) {
++  if (Arg(c, 3) && Arg(c, 4) && Rd32(Arg(c, 4)) >= 4) Wr32(Arg(c, 3), 0);
++  return 0;
++}
++RECOMP_WS2(21, setsockopt, 5) { return 0; }
++RECOMP_WS2(22, shutdown, 2) { return 0; }
++RECOMP_WS2(151, __WSAFDIsSet, 2) { return 0; }
++// select: nothing is ever ready; waits out the timeout (at most 100 ms).
++RECOMP_WS2(18, select, 5) {
++  gaddr tv = Arg(c, 4);
++  uint64_t us = tv ? uint64_t(Rd32(tv)) * 1000000u + Rd32(tv + 4) : 100000u;
++  for (gaddr set : {Arg(c, 1), Arg(c, 2), Arg(c, 3)})
++    if (set) Wr32(set, 0);  // fd_set.fd_count
++  usleep(useconds_t(std::min<uint64_t>(us, 100000u)));
++  return 0;
++}
++RECOMP_WS2(57, gethostname, 2) {
++  const std::string name = "fifa12-mac";
++  if (Arg(c, 1) < name.size() + 1) {
++    t_wsa_error = kWsaEInval;
++    return kSocketError;
++  }
++  PutStr(Arg(c, 0), name);
++  return 0;
++}
++RECOMP_WS2(52, gethostbyname, 1) {
++  t_wsa_error = kWsaHostNotFound;
++  return 0;
++}
++RECOMP_WS2(11, inet_addr, 1) { return ::inet_addr(GStr(Arg(c, 0)).c_str()); }
++RECOMP_WS2(12, inet_ntoa, 1) {
++  static gaddr buf = 0;  // one per process, as Winsock's is per thread
++  if (!buf) buf = HeapAllocProcess(16, true);
++  in_addr a;
++  a.s_addr = uint32_t(Arg(c, 0));
++  PutStr(buf, ::inet_ntoa(a));
++  return buf;
++}
++HLE("ws2_32.dll", WSASocketA, 6) {
++  t_wsa_error = kWsaENetDown;
++  return 0xFFFFFFFFu;  // INVALID_SOCKET
++}
++HLE("ws2_32.dll", WSARecv, 7) {
++  t_wsa_error = kWsaENotConn;
++  return kSocketError;
++}
++HLE("ws2_32.dll", WSARecvFrom, 9) {
++  t_wsa_error = kWsaENotConn;
++  return kSocketError;
++}
++HLE("ws2_32.dll", WSAGetOverlappedResult, 5) {
++  t_wsa_error = kWsaENotConn;
++  return 0;
++}
++HLE("ws2_32.dll", WSAIoctl, 9) {
++  t_wsa_error = kWsaEInval;
++  return kSocketError;
++}
++// iphlpapi: no adapters (ERROR_NO_DATA).
++HLE("iphlpapi.dll", GetAdaptersAddresses, 5) { return 232; }
++
+ }  // namespace recomp::hle
+diff --git a/platforms/win32/src/win32/xinput.cpp b/platforms/win32/src/win32/xinput.cpp
+index 745e070..4b1ef70 100644
+--- a/platforms/win32/src/win32/xinput.cpp
++++ b/platforms/win32/src/win32/xinput.cpp
+@@ -175,4 +175,12 @@ std::vector<XInputPad> XInputPads() {
+   return pads;
+ }
+ 
++// The same handlers by name (FIFA 12 imports xinput1_3 by name).
++static ::recomp::hle::Registrar reg_byname_XInputGetState{
++    "xinput1_3.dll", "XInputGetState", 2, &hle_XInputGetState, false};
++static ::recomp::hle::Registrar reg_byname_XInputSetState{
++    "xinput1_3.dll", "XInputSetState", 2, &hle_XInputSetState, false};
++static ::recomp::hle::Registrar reg_byname_XInputGetCapabilities{
++    "xinput1_3.dll", "XInputGetCapabilities", 3, &hle_XInputGetCapabilities, false};
++
+ }  // namespace recomp::hle
+diff --git a/tools/lifter_x86/emit.cpp b/tools/lifter_x86/emit.cpp
+index 386100c..b64937d 100644
+--- a/tools/lifter_x86/emit.cpp
++++ b/tools/lifter_x86/emit.cpp
+@@ -589,6 +589,8 @@ class InsnEmitter {
+   }
+   std::string GotoOrTail(uint64_t t) {
+     if (IsOtherEntry(p_, f_, t)) return TailCall(t);
++    // A weak entry (found through a pointer) outside this function.
++    if (!f_.insns.count(t) && p_.entries.count(t)) return TailCall(t);
+     if (!f_.insns.count(t))  // target outside .text: never decoded
+       return Fmt("{ LIFT_SPILL; ::recomp::BadJump(c, %s, %s); }",
+                  Hex(in_.va).c_str(), Hex(t).c_str());
+@@ -626,6 +628,32 @@ class InsnEmitter {
+     return Fmt("s%d", i);
+   }
+ 
++  // ---- MMX -----------------------------------------------------------------
++  // mm0-mm7 are the significands of the x87 physical registers R0-R7.
++  static int MmIndex(ZydisRegister r) {
++    return r >= ZYDIS_REGISTER_MM0 && r <= ZYDIS_REGISTER_MM7 ? r - ZYDIS_REGISTER_MM0 : -1;
++  }
++  bool IsMm(int i) const { return IsReg(i) && MmIndex(Op(i).reg.value) >= 0; }
++  bool HasMm() const {
++    for (int i = 0; i < Nvis(); i++)
++      if (IsMm(i)) return true;
++    return false;
++  }
++  std::string MmRef(int i) const {
++    return Fmt("c.fpu.r[%d].sig", MmIndex(Op(i).reg.value));
++  }
++  // An MMX write: the significand, and sign/exponent all ones (as the CPU).
++  void MmWrite(int i, const std::string& v) {
++    L(Fmt("c.fpu.r[%d].sig = uint64_t(%s); c.fpu.r[%d].se = 0xFFFFu;",
++          MmIndex(Op(i).reg.value), v.c_str(), MmIndex(Op(i).reg.value)));
++  }
++  // Operand i as 64 bits: an MMX register, the low half of an XMM one, or m64.
++  std::string Mm64(int i) const {
++    if (IsMm(i)) return MmRef(i);
++    if (IsXmm(i)) return Fmt("::recomp::sse::Lane<uint64_t>(%s, 0)", XmmRef(i).c_str());
++    return Fmt("::recomp::lift::Rd<uint64_t>(B, m%d)", i);
++  }
++
+   void EmitAlu();
+   void EmitShift();
+   enum StringKind { Movs, Stos, Lods, Scas, Cmps };
+@@ -633,6 +661,7 @@ class InsnEmitter {
+   void EmitString64(int n, StringKind kind, ZydisRegister seg);
+   void EmitX87();
+   void EmitSse();
++  void EmitMmx();
+   void EmitAvx();
+   // ---- AVX: VEX operands by 128-bit half (h = 0: c.xmm, 1: c.ymm_hi) ----
+   static int VecIndex(ZydisRegister r) {
+@@ -1554,9 +1583,7 @@ bool InsnEmitter::EmitX87Double(X87Sim& sim, const std::string& fail, bool* can_
+ void InsnEmitter::EmitSse() {
+   using namespace std::string_literals;
+   const auto m = d_.mnemonic;
+-  for (int i = 0; i < Nvis(); i++)
+-    if (IsReg(i) && ZydisRegisterGetClass(Op(i).reg.value) == ZYDIS_REGCLASS_MMX)
+-      return Unimpl();
++  if (HasMm()) return EmitMmx();
+   if (!PrepareMem()) return Unimpl();
+   const std::string va = Hex(in_.va);
+   const bool aligned =
+@@ -2274,6 +2301,123 @@ void InsnEmitter::EmitSse() {
+ 
+ 
+ 
++// MMX (and the SSE/SSE2 forms on MMX registers). Every instruction but
++// EMMS sets x87 TOP to 0 and tags all registers valid. The arithmetic is
++// the SSE emitter's, run on zero-extended 128-bit temporaries: the low 64
++// bits of a lane-wise SSE result are the MMX result. PUNPCKH* and PACK*
++// combine halves, so their inputs are rearranged first:
++//   punpckhXX d, s  =  low 64 of punpcklXX (d >> 32), (s >> 32)
++//   packXX    d, s  =  low 64 of packXX {lo: d, hi: s}, 0
++void InsnEmitter::EmitMmx() {
++  const auto m = d_.mnemonic;
++  if (m == ZYDIS_MNEMONIC_EMMS) {
++    L("c.fpu.empty = 0xFFu;");
++    return;
++  }
++  if (!PrepareMem()) return Unimpl();
++  const std::string va = Hex(in_.va);
++  auto imm8 = [&](int i) { return Hex(uint32_t(Op(i).imm.value.u & 0xFF)); };
++  auto enter = [&]() { L("c.fpu.top = 0; c.fpu.empty = 0;"); };
++
++  switch (m) {
++    case ZYDIS_MNEMONIC_MOVQ: case ZYDIS_MNEMONIC_MOVNTQ:
++      enter();
++      if (IsMm(0)) MmWrite(0, Mm64(1));
++      else if (IsMem(0)) L(Fmt("::recomp::lift::Wr<uint64_t>(B, m0, %s);", MmRef(1).c_str()));
++      else return Unimpl();
++      return;
++    case ZYDIS_MNEMONIC_MOVD:
++      enter();
++      if (IsMm(0)) MmWrite(0, "uint64_t(" + Read(1) + ")");
++      else L(Write(0, Fmt("uint32_t(%s)", MmRef(1).c_str())));
++      return;
++    case ZYDIS_MNEMONIC_MOVQ2DQ:
++      enter();
++      L(Fmt("%s = ::recomp::Xmm{}; ::recomp::sse::SetLane<uint64_t>(%s, 0, %s);",
++            XmmRef(0).c_str(), XmmRef(0).c_str(), MmRef(1).c_str()));
++      return;
++    case ZYDIS_MNEMONIC_MOVDQ2Q:
++      enter();
++      MmWrite(0, Mm64(1));
++      return;
++    case ZYDIS_MNEMONIC_CVTPI2PS: {
++      // Two int32 to floats in lanes 0-1 (MXCSR rounding); lanes 2-3 kept.
++      if (!IsXmm(0)) return Unimpl();
++      enter();
++      L(Fmt("{ ::recomp::Xmm t{}; ::recomp::sse::SetLane<uint64_t>(t, 0, %s);",
++            Mm64(1).c_str()));
++      L(Fmt("  ::recomp::sse::Cvtdq2ps(c, t, t, %s);", va.c_str()));
++      L(Fmt("  ::recomp::sse::SetLane<uint64_t>(%s, 0, ::recomp::sse::Lane<uint64_t>(t, 0)); }",
++            XmmRef(0).c_str()));
++      return;
++    }
++    case ZYDIS_MNEMONIC_PSHUFW:
++      if (!IsMm(0) || !IsImm(2)) return Unimpl();
++      enter();
++      L(Fmt("{ const uint64_t s = %s, n = %s; uint64_t r = 0;", Mm64(1).c_str(),
++            imm8(2).c_str()));
++      L("  for (int k = 0; k < 4; k++) r |= ((s >> (16 * ((n >> (2 * k)) & 3))) & 0xFFFFu) << (16 * k);");
++      MmWrite(0, "r");
++      L("}");
++      return;
++    case ZYDIS_MNEMONIC_MASKMOVQ: case ZYDIS_MNEMONIC_CVTPS2PI:
++    case ZYDIS_MNEMONIC_CVTTPS2PI: case ZYDIS_MNEMONIC_CVTPI2PD:
++    case ZYDIS_MNEMONIC_CVTPD2PI: case ZYDIS_MNEMONIC_CVTTPD2PI:
++    case ZYDIS_MNEMONIC_PSHUFB: case ZYDIS_MNEMONIC_PALIGNR:
++      return Unimpl();  // not yet needed
++    default:
++      break;
++  }
++
++  // Lane-wise: through the SSE emitter on temporaries x0 (destination)
++  // and x1 (source), then the low 64 bits back.
++  ZydisMnemonic sse = m;
++  bool high = false, pack = false;
++  switch (m) {
++    case ZYDIS_MNEMONIC_PUNPCKHBW: sse = ZYDIS_MNEMONIC_PUNPCKLBW; high = true; break;
++    case ZYDIS_MNEMONIC_PUNPCKHWD: sse = ZYDIS_MNEMONIC_PUNPCKLWD; high = true; break;
++    case ZYDIS_MNEMONIC_PUNPCKHDQ: sse = ZYDIS_MNEMONIC_PUNPCKLDQ; high = true; break;
++    case ZYDIS_MNEMONIC_PACKSSWB: case ZYDIS_MNEMONIC_PACKSSDW:
++    case ZYDIS_MNEMONIC_PACKUSWB:
++      pack = true;
++      break;
++    default:
++      break;
++  }
++  enter();
++  L("{ ::recomp::Xmm x0{}, x1{};");
++  std::map<int, std::string> sub;
++  Insn in2 = in_;
++  in2.d.mnemonic = sse;
++  for (int i = 0; i < Nvis() && i < 2; i++) {
++    if (IsImm(i) || (IsReg(i) && !IsMm(i) && !IsXmm(i))) continue;  // gpr, imm
++    if (i == 1 && IsMem(1) && Bytes(1) < 8) continue;  // pinsrw m16: the SSE path reads it
++    std::string v = Mm64(i);
++    if (high) v = "(" + v + " >> 32)";
++    if (pack && i == 1)
++      L(Fmt("  ::recomp::sse::SetLane<uint64_t>(x0, 1, %s);", v.c_str()));
++    else
++      L(Fmt("  ::recomp::sse::SetLane<uint64_t>(x%d, 0, %s);", i, v.c_str()));
++    in2.ops[i].type = ZYDIS_OPERAND_TYPE_REGISTER;
++    in2.ops[i].reg.value = ZydisRegister(ZYDIS_REGISTER_XMM0 + i);
++    in2.ops[i].size = 128;
++    sub[i] = Fmt("x%d", i);
++  }
++  std::string body;
++  EmitStats st;
++  InsnEmitter inner(p_, f_, in2, &body, &refs_, &st);
++  inner.xsub_ = sub;
++  inner.EmitSse();
++  if (!st.unimplemented.empty()) {
++    L("}");
++    return Unimpl();
++  }
++  out_ += body;
++  if (IsMm(0) && (Op(0).actions & ZYDIS_OPERAND_ACTION_MASK_WRITE))
++    MmWrite(0, "::recomp::sse::Lane<uint64_t>(x0, 0)");
++  L("}");
++}
++
+ // AVX (VEX encodings) on the same x86/sse lanes, one 128-bit half at
+ // a time. A VEX.128 write zeroes bits 255:128 of the destination; legacy
+ // SSE never touches them. Memory operands need no alignment except for
+@@ -2827,7 +2971,9 @@ void InsnEmitter::Emit64() {
+         L("switch (t) {");
+         for (uint64_t tgt : jt->second)
+           L(Fmt("  case %s: %s", Hex(tgt).c_str(), GotoOrTail(tgt).c_str()));
+-        L(Fmt("  default: LIFT_SPILL; ::recomp::BadJump(c, %s, t);", va.c_str()));
++        // A value outside the table (a function pointer the game changed,
++        // or one Ghidra read as a one-entry table): the runtime's lookup.
++        L(Fmt("  default: LIFT_SPILL; ::recomp::Dispatch(c, t, %s); return;", va.c_str()));
+         L("}");
+       } else {
+         L(Fmt("LIFT_SPILL; ::recomp::Dispatch(c, t, %s); return;", va.c_str()));
+@@ -3209,6 +3355,19 @@ void InsnEmitter::Emit() {
+       (X64() && (m == ZYDIS_MNEMONIC_CMPXCHG16B || m == ZYDIS_MNEMONIC_FXSAVE64 ||
+                  m == ZYDIS_MNEMONIC_FXRSTOR64)))
+     return EmitWideMem();
++  // MMX: anything with an MMX register operand, and EMMS.
++  if (m == ZYDIS_MNEMONIC_EMMS || (!X64() && HasMm())) return EmitMmx();
++  // CMPXCHG8B m64: edx:eax against m64; equal: ZF and ecx:ebx stored,
++  // else edx:eax loaded. Atomic (lock or not: a single access).
++  if (m == ZYDIS_MNEMONIC_CMPXCHG8B && !X64()) {
++    if (!PrepareMem() || !IsMem(0)) return Unimpl();
++    L("{ uint64_t e = (uint64_t(edx) << 32) | eax;");
++    L("  uint64_t* p = ::recomp::lift::AtomicPtr<uint64_t>(B, m0);");
++    L("  F.zf = __atomic_compare_exchange_n(p, &e, (uint64_t(ecx) << 32) | ebx, false,");
++    L("                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);");
++    L("  eax = uint32_t(e); edx = uint32_t(e >> 32); }");
++    return;
++  }
+   if (IsX87(d_)) {
+     if (!PrepareMem()) return Unimpl();
+     return EmitX87();
+@@ -3287,7 +3446,9 @@ void InsnEmitter::Emit() {
+         L("switch (t) {");
+         for (uint64_t tgt : jt->second)
+           L(Fmt("  case %s: %s", Hex(tgt).c_str(), GotoOrTail(tgt).c_str()));
+-        L(Fmt("  default: LIFT_SPILL; ::recomp::BadJump(c, %s, t);",
++        // A value outside the table (a function pointer the game changed,
++        // or one Ghidra read as a one-entry table): the runtime's lookup.
++        L(Fmt("  default: LIFT_SPILL; ::recomp::Dispatch(c, t, %s); return;",
+               Hex(in_.va).c_str()));
+         L("}");
+       } else {
+diff --git a/tools/lifter_x86/main.cpp b/tools/lifter_x86/main.cpp
+index cc38805..6dbdb03 100644
+--- a/tools/lifter_x86/main.cpp
++++ b/tools/lifter_x86/main.cpp
+@@ -249,6 +249,36 @@ int main(int argc, char** argv) {
+         for (uint64_t a = lo; a + 4 <= hi; a += 4)
+           candidate(&m, p.mem.read<uint32_t>(a), &from_data_ptrs);
+     }
++  // 32-bit PE: pointer tables inside .text (MSVC merges read-only data
++  // into it, e.g. msvcr90's _initterm tables) are found through the base
++  // relocations: every relocated dword in .text that points into .text is
++  // a code pointer (a function, or a switch target, harmless as a weak
++  // entry). The image is read as mapped, so a rebased module's pointers
++  // are already moved.
++  for (const auto& m : p.modules) {
++    if (!only.empty() || p.x64) break;
++    const uint64_t b = m.base;
++    if (p.mem.read<uint16_t>(b) != 0x5A4D) continue;  // "MZ": headers mapped
++    const uint32_t pe = p.mem.read<uint32_t>(b + 0x3C);
++    if (p.mem.read<uint32_t>(b + pe) != 0x00004550) continue;  // "PE\0\0"
++    const uint64_t opt = b + pe + 24;
++    if (p.mem.read<uint16_t>(opt) != 0x10B) continue;  // PE32
++    const uint32_t rel_rva = p.mem.read<uint32_t>(opt + 96 + 5 * 8);
++    const uint32_t rel_size = p.mem.read<uint32_t>(opt + 96 + 5 * 8 + 4);
++    for (uint32_t off = 0; rel_rva && off + 8 <= rel_size;) {
++      const uint32_t page = p.mem.read<uint32_t>(b + rel_rva + off);
++      const uint32_t block = p.mem.read<uint32_t>(b + rel_rva + off + 4);
++      if (block < 8) break;
++      for (uint32_t k = 8; k + 2 <= block; k += 2) {
++        const uint16_t e = p.mem.read<uint16_t>(b + rel_rva + off + k);
++        if ((e >> 12) != 3) continue;  // IMAGE_REL_BASED_HIGHLOW
++        const uint64_t at = b + page + (e & 0xFFF);
++        if (at < m.text_lo || at + 4 > m.text_hi) continue;  // data: scanned above
++        candidate(&m, p.mem.read<uint32_t>(at), &from_data_ptrs);
++      }
++      off += block;
++    }
++  }
+   size_t recovered_tables = 0;
+   while (!work.empty()) {
+     uint64_t e = work.front();

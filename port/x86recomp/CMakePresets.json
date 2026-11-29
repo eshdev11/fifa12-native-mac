@@ -1,0 +1,78 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
+    },
+    {
+      "name": "release",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/out/build/release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
+    },
+    {
+      "name": "x86",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/out/build/x86",
+      "cacheVariables": { "RECOMP_PLATFORM_WIN32": "OFF" }
+    },
+    {
+      "name": "ppc",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/out/build/ppc",
+      "cacheVariables": {
+        "RECOMP_X86": "OFF", "RECOMP_PLATFORM_WIN32": "OFF", "RECOMP_HOST": "OFF", "RECOMP_PPC": "ON"
+      }
+    },
+    {
+      "name": "xbox360",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/out/build/xbox360",
+      "cacheVariables": { "RECOMP_X86": "OFF", "RECOMP_PLATFORM_WIN32": "OFF", "RECOMP_PLATFORM_XBOX360": "ON" }
+    },
+    {
+      "name": "a64",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/out/build/a64",
+      "cacheVariables": {
+        "RECOMP_X86": "OFF", "RECOMP_PLATFORM_WIN32": "OFF", "RECOMP_HOST": "OFF", "RECOMP_A64": "ON"
+      }
+    },
+    {
+      "name": "a64-aarch64-qemu",
+      "inherits": "a64",
+      "binaryDir": "${sourceDir}/out/build/a64-aarch64-qemu",
+      "toolchainFile": "${sourceDir}/cmake/aarch64-linux-qemu.cmake"
+    },
+    {
+      "name": "horizon",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/out/build/horizon",
+      "cacheVariables": { "RECOMP_X86": "OFF", "RECOMP_PLATFORM_WIN32": "OFF", "RECOMP_PLATFORM_HORIZON": "ON" }
+    },
+    {
+      "name": "orbis",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/out/build/orbis",
+      "cacheVariables": { "RECOMP_PLATFORM_WIN32": "OFF", "RECOMP_PLATFORM_ORBIS": "ON" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "debug", "configurePreset": "debug" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "x86", "configurePreset": "x86" },
+    { "name": "ppc", "configurePreset": "ppc" },
+    { "name": "xbox360", "configurePreset": "xbox360" },
+    { "name": "a64", "configurePreset": "a64" },
+    { "name": "a64-aarch64-qemu", "configurePreset": "a64-aarch64-qemu" },
+    { "name": "horizon", "configurePreset": "horizon" },
+    { "name": "orbis", "configurePreset": "orbis" }
+  ]
+}

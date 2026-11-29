@@ -1,0 +1,20 @@
+# Game files, analysis output and generated code never go into git.
+game/
+analysis/
+port/generated/
+port/out/
+refs/
+*.exe
+*.dll
+*.big
+*.bh
+*.gpr
+*.rep/
+.DS_Store
+
+# Build output and per-user analysis anywhere in the tree.
+out/
+generated/
+symbols/
+# The x86recomp clone's own history (upstream: see port/x86recomp/UPSTREAM.md).
+.git-upstream/
