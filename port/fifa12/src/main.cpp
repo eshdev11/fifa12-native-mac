@@ -61,5 +61,9 @@ int main(int argc, char** argv) {
     return 2;
   }
   while (game_dir.size() > 1 && game_dir.back() == '/') game_dir.pop_back();
+  // The runtime's hang watchdog dumps a backtrace when no frame is presented
+  // for a while; FIFA 12 loads for seconds between frames, and the dump's
+  // stack walk faults on macOS. Off unless asked for.
+  setenv("FIFA12_WATCHDOG_SECS", "0", 0);
   return recomp::RunProcess(MakeConfig(), game_dir + "/fifa.exe", game_dir);
 }

@@ -1089,6 +1089,12 @@ HLE("kernel32.dll", QueueUserAPC, 3) {
 }
 HLE("kernel32.dll", SetThreadIdealProcessor, 2) { return 0; }  // the previous one
 
+// Pointer obfuscation: identity (the CRT only needs Decode(Encode(p)) == p).
+HLE("kernel32.dll", EncodePointer, 1) { return uint32_t(Arg(c, 0)); }
+HLE("kernel32.dll", DecodePointer, 1) { return uint32_t(Arg(c, 0)); }
+HLE("kernel32.dll", EncodeSystemPointer, 1) { return uint32_t(Arg(c, 0)); }
+HLE("kernel32.dll", DecodeSystemPointer, 1) { return uint32_t(Arg(c, 0)); }
+
 // Toolhelp module walk: no modules listed (the game looks for injected DLLs).
 HLE("kernel32.dll", Module32First, 2) {
   SetLastError(18);  // ERROR_NO_MORE_FILES

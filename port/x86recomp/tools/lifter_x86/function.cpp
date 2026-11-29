@@ -505,10 +505,35 @@ bool RecoverJumpTable(const Program& p, const Function& f, const Insn& jmp,
       continue;
     }
     if (in->d.mnemonic != ZYDIS_MNEMONIC_CMP ||
-        o0.type != ZYDIS_OPERAND_TYPE_REGISTER || Full(o0.reg.value) != Full(r) ||
-        o1.type != ZYDIS_OPERAND_TYPE_IMMEDIATE || o1.imm.value.u >= 4096)
+        o0.type != ZYDIS_OPERAND_TYPE_REGISTER || Full(o0.reg.value) != Full(r))
       return false;
-    uint32_t cases = static_cast<uint32_t>(o1.imm.value.u) + 1;
+    uint64_t bound = 0;
+    if (o1.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+      bound = o1.imm.value.u;
+    } else if (o1.type == ZYDIS_OPERAND_TYPE_REGISTER) {
+      // cmp r, r2 with r2 = a constant set shortly before (FIFA 12:
+      // mov ecx, 7Fh ... cmp eax, ecx).
+      const ZydisRegister r2 = Full(o1.reg.value);
+      const Insn* k = in;
+      bool found = false;
+      for (int back = 0; back < 16 && !found; back++) {
+        k = Before(f, k->va);
+        if (!k || k->d.meta.branch_type != ZYDIS_BRANCH_TYPE_NONE) break;
+        if (k->d.mnemonic == ZYDIS_MNEMONIC_MOV &&
+            k->ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER && Full(k->ops[0].reg.value) == r2 &&
+            k->ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+          bound = k->ops[1].imm.value.u;
+          found = true;
+        } else if (WritesReg(*k, r2)) {
+          break;
+        }
+      }
+      if (!found) return false;
+    } else {
+      return false;
+    }
+    if (bound >= 4096) return false;
+    uint32_t cases = static_cast<uint32_t>(bound) + 1;
     if (two_level) {
       // A byte index table picks the entry.
       if (!in_text(index, cases)) return false;

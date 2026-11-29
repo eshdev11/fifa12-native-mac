@@ -8,6 +8,8 @@ set(CMAKE_LINK_DEPENDS_NO_SHARED ON)  # no relink when only a library changes
 
 # Our fork of x86recomp (static-import DLL support for msvcr90/msvcp90).
 set(SWARC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../x86recomp" CACHE PATH "x86recomp source tree")
+# ThinLTO of the lifted code (as the GTA IV port; measured there 58-69 -> 71-83 fps).
+set(RECOMP_LTO ON CACHE BOOL "ThinLTO of lifted code")
 enable_testing()
 add_subdirectory("${SWARC_DIR}" swarc)
 
@@ -21,6 +23,10 @@ if(TARGET fifa12_lifted)
     recomp_win32 recomp_d3d9 recomp_dsound recomp_dinput8 recomp_xinput
     recomp_dbghelp recomp_gfx)
   set_target_properties(fifa12 PROPERTIES ENABLE_EXPORTS ON)  # names in fault backtraces
+  if(RECOMP_LTO)
+    target_link_options(fifa12 PRIVATE -flto=thin
+                        "LINKER:-cache_path_lto,${CMAKE_BINARY_DIR}/lto-cache")
+  endif()
 else()
   message(STATUS "fifa12: no lifted code in generated/ yet; run tools/lift.sh first")
 endif()

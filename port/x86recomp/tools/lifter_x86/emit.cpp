@@ -2360,8 +2360,19 @@ void InsnEmitter::EmitMmx() {
       MmWrite(0, "r");
       L("}");
       return;
-    case ZYDIS_MNEMONIC_MASKMOVQ: case ZYDIS_MNEMONIC_CVTPS2PI:
-    case ZYDIS_MNEMONIC_CVTTPS2PI: case ZYDIS_MNEMONIC_CVTPI2PD:
+    case ZYDIS_MNEMONIC_CVTPS2PI: case ZYDIS_MNEMONIC_CVTTPS2PI: {
+      // Two floats (xmm lanes 0-1 or m64) to int32 in an MMX register.
+      if (!IsMm(0)) return Unimpl();
+      enter();
+      L(Fmt("{ ::recomp::Xmm t{}, r{}; ::recomp::sse::SetLane<uint64_t>(t, 0, %s);",
+            Mm64(1).c_str()));
+      L(Fmt("  ::recomp::sse::CvtToDq(c, false, %s, r, t, %s);",
+            m == ZYDIS_MNEMONIC_CVTTPS2PI ? "true" : "false", va.c_str()));
+      MmWrite(0, "::recomp::sse::Lane<uint64_t>(r, 0)");
+      L("}");
+      return;
+    }
+    case ZYDIS_MNEMONIC_MASKMOVQ: case ZYDIS_MNEMONIC_CVTPI2PD:
     case ZYDIS_MNEMONIC_CVTPD2PI: case ZYDIS_MNEMONIC_CVTTPD2PI:
     case ZYDIS_MNEMONIC_PSHUFB: case ZYDIS_MNEMONIC_PALIGNR:
       return Unimpl();  // not yet needed
@@ -3700,6 +3711,19 @@ void InsnEmitter::Emit() {
     case ZYDIS_MNEMONIC_BSR:
       L(Fmt("const uint32_t r = ::recomp::lift::%s<%d>(F, %s, %s);",
             m == ZYDIS_MNEMONIC_BSF ? "Bsf" : "Bsr", Bytes(0), Read(0).c_str(),
+            Read(1).c_str()));
+      L(Write(0, "r"));
+      return;
+    // LZCNT/TZCNT/POPCNT (clang-built 32-bit code, e.g. Wine's DLLs), with
+    // the x64 path's helpers; the CPU model reports them (CPUID).
+    case ZYDIS_MNEMONIC_LZCNT:
+    case ZYDIS_MNEMONIC_TZCNT:
+      L(Fmt("const uint32_t r = uint32_t(::recomp::lift::%s<%d>(F, %s));",
+            m == ZYDIS_MNEMONIC_LZCNT ? "Lzcnt" : "Tzcnt", Bytes(0), Read(1).c_str()));
+      L(Write(0, "r"));
+      return;
+    case ZYDIS_MNEMONIC_POPCNT:
+      L(Fmt("const uint32_t r = uint32_t(::recomp::lift::Popcnt<%d>(F, %s));", Bytes(0),
             Read(1).c_str()));
       L(Write(0, "r"));
       return;

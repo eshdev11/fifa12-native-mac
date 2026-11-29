@@ -129,6 +129,16 @@ void DumpGuestState(const Ctx& c) {
     if (g_proc->mem.IsCommitted(c.esp + 4 * i))
       std::fprintf(stderr, " %08X", Rd32(c.esp + 4 * i));
   std::fprintf(stderr, "\n");
+  // Memory at each register (32-bit words), for pointer chasing.
+  const char* names[] = {"eax", "ecx", "edx", "ebx", "esi", "edi", "ebp"};
+  const uint32_t regs[] = {c.eax, c.ecx, c.edx, c.ebx, c.esi, c.edi, c.ebp};
+  for (int r = 0; r < 7; r++) {
+    uint32_t a = (regs[r] & ~3u) - 16;
+    if (!g_proc->mem.IsCommitted(a) || !g_proc->mem.IsCommitted(a + 63)) continue;
+    std::fprintf(stderr, "  [%s-16]:", names[r]);
+    for (int i = 0; i < 16; i++) std::fprintf(stderr, " %08X", Rd32(a + 4 * i));
+    std::fprintf(stderr, "\n");
+  }
 }
 
 }  // namespace
@@ -391,7 +401,11 @@ void Dispatch(Ctx& c, uint32_t target, uint32_t va) {
     r = nullptr;
     for (const CodeRange& d : g_dlls)
       if (target - d.lo < d.size) r = &d;
-    if (!r) FatalF("indirect branch to %08X from %08X: not code", target, va);
+    if (!r) {
+      // Code the guest generated at run time: interpret it (x86/genexec.cpp).
+      if (RunGenerated(c, target)) return;
+      FatalF("indirect branch to %08X from %08X: not code", target, va);
+    }
   }
   if (GuestFn fn = r->table[target - r->lo]) {
     fn(c);

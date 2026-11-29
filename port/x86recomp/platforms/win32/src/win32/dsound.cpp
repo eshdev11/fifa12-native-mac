@@ -347,6 +347,30 @@ HLE_NAMED("dsound.dll", "#11", DirectSoundCreate8, 3) {
   return DS_OK;
 }
 
+// By name too, and DirectSoundCreate (#1): IDirectSound8's vtable starts
+// with IDirectSound's, so the same object serves both.
+static ::recomp::hle::Registrar reg_byname_DirectSoundCreate8{
+    "dsound.dll", "DirectSoundCreate8", 3, &hle_DirectSoundCreate8, false};
+static ::recomp::hle::Registrar reg_DirectSoundCreate{
+    "dsound.dll", "DirectSoundCreate", 3, &hle_DirectSoundCreate8, false};
+static ::recomp::hle::Registrar reg_ord_DirectSoundCreate{
+    "dsound.dll", "#1", 3, &hle_DirectSoundCreate8, false};
+
+// GetDeviceID(pGuidSrc, pGuidDest) (#9): the default playback/capture
+// aliases name the one device the mixer has; other GUIDs are kept.
+HLE_NAMED("dsound.dll", "GetDeviceID", DSGetDeviceID, 2) {
+  static const guest::GUID kDevice = {0x2F5D3A10, 0x6E1B, 0x4C8E,
+                                      {0x9A, 0x51, 0x46, 0x49, 0x46, 0x41, 0x31, 0x32}};
+  gaddr src = Arg(c, 0), dst = Arg(c, 1);
+  if (!dst) return DSERR_INVALIDPARAM;
+  // DSDEVID_DefaultPlayback/Capture/VoicePlayback/VoiceCapture: def3091[a-d]-...
+  bool alias = !src || (Rd32(src) & 0xFFFFFFF0u) == 0xDEF00000u;
+  if (alias) std::memcpy(GPtr(dst), &kDevice, 16);
+  else std::memmove(GPtr(dst), GPtr(src), 16);
+  return DS_OK;
+}
+static ::recomp::hle::Registrar reg_ord_GetDeviceID{"dsound.dll", "#9", 2, &hle_DSGetDeviceID, false};
+
 HLE_NAMED("dsound.dll", "IDirectSound8::QueryInterface", DS8_QueryInterface, 3) {
   uint32_t riid = Arg(c, 1), out = Arg(c, 2);
   if (com::GuidEq(riid, kIID_IDirectSound8) || com::GuidEq(riid, kIID_IDirectSound)) {
@@ -398,7 +422,10 @@ HLE_NAMED("dsound.dll", "IDirectSound8::CreateSoundBuffer", DS8_CreateSoundBuffe
   if (flags & DSBCAPS_CTRLFX) FatalF("dsound: buffers with effects (DSBCAPS_CTRLFX) are not supported");
   if (flags & DSBCAPS_PRIMARYBUFFER) {
     if (bytes || fmt) return DSERR_INVALIDPARAM;
-    if (ds->primary) {  // one primary buffer per device
+    // One primary buffer per device, while the game holds it: after its
+    // last Release (FIFA 12 releases it and asks again) a new one is made.
+    if (ds->primary && !com::Lookup(ds->primary)) ds->primary = 0;
+    if (ds->primary) {
       com::AddRef(ds->primary);
       Wr32(out, ds->primary);
       return DS_OK;

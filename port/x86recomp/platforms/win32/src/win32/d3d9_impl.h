@@ -104,11 +104,14 @@ struct Surface : com::Object {
 struct Texture : com::Object {
   uint32_t device = 0;
   bool cube = false;  // IDirect3DCubeTexture9: six faces of levels each
+  bool volume = false;  // IDirect3DVolumeTexture9: levels of depth slices
   uint32_t width = 0, height = 0, levels = 0, usage = 0, format = 0, pool = 0;
+  uint32_t depth = 1;  // volume: slices of the top level
   gfx::Format fmt = gfx::Format::Unknown;
   gfx::TextureId tex = 0;  // none for SYSTEMMEM/SCRATCH
   struct Level {
     uint32_t w = 0, h = 0, pitch = 0, size = 0;
+    uint32_t d = 1, slice = 0;  // volume: depth, bytes per slice (size = slice * d)
     uint32_t mem = 0;  // lock shadow, allocated on first lock
     bool locked = false;
     gfx::Rect locked_rect{};

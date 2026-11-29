@@ -12,6 +12,8 @@
 
 extern "C" {
 #include "softfloat.h"
+#include <bit>
+#include <type_traits>
 }
 
 #include "runtime/log.h"
@@ -189,9 +191,58 @@ void SqrtT(Ctx& c, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
   d = r;
 }
 
+// Native fast path (as recomp-kit and NFSU2Recomp emit plain + - * /):
+// with round-to-nearest and every exception masked, IEEE results on
+// normal operands are the same on ARM64 as on x86. NaN and denormal
+// operands or results take the exact softfloat path below. The sticky
+// inexact flag (PE) is not tracked on this path.
+template <bool D>
+bool NativeLane(Op op, typename Fmt<D>::U a, typename Fmt<D>::U b, typename Fmt<D>::U* out) {
+  using U = typename Fmt<D>::U;
+  using T = std::conditional_t<D, double, float>;
+  auto special = [](U v) {
+    U e = v & Fmt<D>::kExp;
+    return e == Fmt<D>::kExp || (!e && (v & Fmt<D>::kFrac));
+  };
+  if (special(a) || special(b)) return false;
+  T x = std::bit_cast<T>(a), y = std::bit_cast<T>(b), r;
+  switch (op) {
+    case kAdd: r = x + y; break;
+    case kSub: r = x - y; break;
+    case kMul: r = x * y; break;
+    default:
+      if (!(b & ~(U(1) << (sizeof(U) * 8 - 1)))) return false;  // divide by zero: ZE
+      r = x / y;
+      break;
+  }
+  U u = std::bit_cast<U>(r);
+  if (special(u)) return false;  // overflow / underflow: exact path sets flags
+  *out = u;
+  return true;
+}
+
+inline bool FastMxcsr(const Ctx& c) {
+  // RC = nearest, all six exceptions masked; DAZ/FTZ do not matter for
+  // normal operands and results.
+  return (c.mxcsr & 0x7F80u) == 0x1F80u;
+}
+
 template <bool D>
 void ArithT(Ctx& c, Op op, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
   using U = typename Fmt<D>::U;
+  if (FastMxcsr(c)) {
+    Xmm r = d;
+    int i = 0;
+    for (; i < lanes; i++) {
+      U v;
+      if (!NativeLane<D>(op, Lane<U>(d, i), Lane<U>(s, i), &v)) break;
+      SetLane<U>(r, i, v);
+    }
+    if (i == lanes) {
+      d = r;
+      return;
+    }
+  }
   Scope sc(c, va);
   Xmm r = d;
   for (int i = 0; i < lanes; i++)
@@ -277,6 +328,19 @@ int ComiT(Ctx& c, bool ordered, const Xmm& x, const Xmm& y, uint64_t va) {
 template <bool D>
 void MinMaxT(Ctx& c, bool max, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
   using U = typename Fmt<D>::U;
+  // Native: x86's "d < s ? d : s" is exactly C's, NaN and zero cases
+  // included; only DAZ (denormals as zero) and flag tracking need the
+  // exact path, and flags are dropped on the fast path (masked anyway).
+  if (FastMxcsr(c) && !(c.mxcsr & kDAZ)) {
+    using T = std::conditional_t<D, double, float>;
+    Xmm r = d;
+    for (int i = 0; i < lanes; i++) {
+      T a = std::bit_cast<T>(Lane<U>(d, i)), b = std::bit_cast<T>(Lane<U>(s, i));
+      SetLane<U>(r, i, std::bit_cast<U>(max ? (a > b ? a : b) : (a < b ? a : b)));
+    }
+    d = r;
+    return;
+  }
   Scope sc(c, va);
   Xmm r = d;
   for (int i = 0; i < lanes; i++) {
@@ -441,7 +505,7 @@ void Rcp(Xmm& d, const Xmm& s) {
   d = r;
 }
 
-void CheckAligned(Ctx& c, uint64_t a, uint64_t va) {
+void CheckAlignedFail(Ctx& c, uint64_t a, uint64_t va) {
   (void)c;
   if (a & 15)
     FatalF("sse: misaligned 16-byte operand %08llX at %08llX (#GP)",
@@ -455,7 +519,7 @@ void CheckAligned(Ctx& c, uint64_t a, uint64_t va, unsigned align) {
            (unsigned long long)a, (unsigned long long)va);
 }
 
-void Arith(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
+void ArithModel(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
            uint64_t va) {
   if (dbl)
     ArithT<true>(c, op, lanes, d, s, va);
@@ -463,7 +527,7 @@ void Arith(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
     ArithT<false>(c, op, lanes, d, s, va);
 }
 
-void Cmp(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint8_t pred,
+void CmpModel(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint8_t pred,
          uint64_t va) {
   if (dbl)
     CmpT<true>(c, lanes, d, s, pred, va);
@@ -476,7 +540,7 @@ int Comi(Ctx& c, bool dbl, bool ordered, const Xmm& a, const Xmm& b,
   return dbl ? ComiT<true>(c, ordered, a, b, va) : ComiT<false>(c, ordered, a, b, va);
 }
 
-void Sqrt(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
+void SqrtModel(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va) {
   if (dbl)
     SqrtT<true>(c, lanes, d, s, va);
   else
@@ -552,7 +616,7 @@ uint64_t CvtToI64(Ctx& c, bool dbl, const Xmm& s, bool truncate, uint64_t va) {
   return uint64_t(r);
 }
 
-void MinMax(Ctx& c, bool max, bool dbl, int lanes, Xmm& d, const Xmm& s,
+void MinMaxModel(Ctx& c, bool max, bool dbl, int lanes, Xmm& d, const Xmm& s,
             uint64_t va) {
   if (dbl)
     MinMaxT<true>(c, max, lanes, d, s, va);

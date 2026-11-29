@@ -126,6 +126,8 @@ uint64_t CallGuest(Ctx& c, gaddr va, std::initializer_list<uint64_t> args);
 
 // Dispatch for x64 guests (lifted.h declares it to x64 lifted code only).
 void Dispatch(Ctx& c, uint64_t target, uint64_t va);
+// Interprets guest-generated x86-32 code at target; false if not committed.
+bool RunGenerated(Ctx& c, uint32_t target);
 
 // Creates a guest thread (its stack, the platform's thread_init) and
 // initialises its Ctx. Does not start it. The Thread has two owners: the

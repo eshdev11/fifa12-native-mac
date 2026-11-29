@@ -51,7 +51,7 @@ inline void St(uint8_t* B, uint64_t a, const Xmm& x, int bytes) {
 }
 // Legacy-SSE m128 operands other than movups/movupd/movdqu must be 16-byte
 // aligned (#GP otherwise): fatal, naming the instruction.
-void CheckAligned(Ctx& c, uint64_t a, uint64_t va);
+[[gnu::cold]] void CheckAlignedFail(Ctx& c, uint64_t a, uint64_t va);
 // The same for VEX moves that require `align` (16 or 32) bytes.
 void CheckAligned(Ctx& c, uint64_t a, uint64_t va, unsigned align);
 
@@ -60,7 +60,7 @@ enum Op : uint8_t { kAdd, kSub, kMul, kDiv };
 
 // d = d op s, lane-wise: `lanes` lanes of double (dbl) or float. Scalar
 // forms pass lanes = 1 and keep the upper lanes of d.
-void Arith(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
+[[gnu::cold]] void ArithModel(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
            uint64_t va);
 
 // CMPPS/PD/SS/SD: each lane of d becomes all ones if `d pred s` holds,
@@ -68,7 +68,7 @@ void Arith(Ctx& c, Op op, bool dbl, int lanes, Xmm& d, const Xmm& s,
 // 3 UNORD_Q, 4 NEQ_UQ, 5 NLT_US, 6 NLE_US, 7 ORD_Q, 8 EQ_UQ, ...
 // 15 TRUE_UQ; 16-31 the same with signalling flipped); legacy SSE passes
 // imm8 & 7.
-void Cmp(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint8_t pred,
+[[gnu::cold]] void CmpModel(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint8_t pred,
          uint64_t va);
 
 // (U)COMISS/SD of the low lanes: 0 greater, 1 less, 2 equal, 3 unordered
@@ -78,7 +78,7 @@ int Comi(Ctx& c, bool dbl, bool ordered, const Xmm& a, const Xmm& b,
 
 // SQRTSD/SQRTSS/SQRTPD/SQRTPS: d = sqrt(s), lane-wise; scalar forms keep
 // the upper lanes of d.
-void Sqrt(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va);
+[[gnu::cold]] void SqrtModel(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s, uint64_t va);
 
 // RSQRTPS: d = 1/sqrt(s) in all four float lanes (see above). No flags:
 // ±0 and denormals give ±inf, negative values the default NaN, +inf +0,
@@ -98,7 +98,7 @@ uint64_t CvtToI64(Ctx& c, bool dbl, const Xmm& s, bool truncate, uint64_t va);
 // MINSS/SD/PS/PD (max = false) and MAXSS/SD/PS/PD, lane-wise: d op s ? d : s.
 // A NaN in either operand (invalid, quiet ones too) or equal values,
 // zeros of either sign included, give s. Scalar forms keep d's upper lanes.
-void MinMax(Ctx& c, bool max, bool dbl, int lanes, Xmm& d, const Xmm& s,
+[[gnu::cold]] void MinMaxModel(Ctx& c, bool max, bool dbl, int lanes, Xmm& d, const Xmm& s,
             uint64_t va);
 
 // CVTSS2SD / CVTPS2PD (to_dbl, 1 or 2 lanes) and CVTSD2SS / CVTPD2PS.
@@ -639,6 +639,97 @@ inline void ShufPd(Xmm& d, const Xmm& s, uint8_t imm) {
   SetLane<uint64_t>(r, 0, Lane<uint64_t>(d, imm & 1));
   SetLane<uint64_t>(r, 1, Lane<uint64_t>(s, (imm >> 1) & 1));
   d = r;
+}
+
+// ---- inline host fast paths (after Awis13/x86recomp liberty, RECOMP_SSE_HOST) ----
+// With round-to-nearest and every exception masked (the usual MXCSR), the
+// host's IEEE float ops give the same bits as x86 for every non-NaN result;
+// only an invalid operation's NaN sign/payload and MXCSR's sticky flags
+// differ, which games do not read. Inline, so each SSE instruction is one
+// host instruction instead of a call through a dylib stub.
+[[gnu::always_inline]] inline bool UsualMxcsr(const Ctx& c) {
+  return (c.mxcsr & 0x7F80u) == 0x1F80u;
+}
+[[gnu::always_inline]] inline void CheckAligned(Ctx& c, uint64_t a, uint64_t va) {
+  if (a & 15) [[unlikely]] CheckAlignedFail(c, a, va);
+}
+[[gnu::always_inline]] inline void Arith(Ctx& c, Op op, bool dbl, int lanes, Xmm& d,
+                                         const Xmm& s, uint64_t va) {
+  if (UsualMxcsr(c)) [[likely]] {
+    Xmm r = d;
+    for (int i = 0; i < lanes; i++) {
+      if (dbl) {
+        double x = Lane<double>(d, i), y = Lane<double>(s, i);
+        SetLane<double>(r, i, op == kAdd ? x + y : op == kSub ? x - y : op == kMul ? x * y : x / y);
+      } else {
+        float x = Lane<float>(d, i), y = Lane<float>(s, i);
+        SetLane<float>(r, i, op == kAdd ? x + y : op == kSub ? x - y : op == kMul ? x * y : x / y);
+      }
+    }
+    d = r;
+    return;
+  }
+  ArithModel(c, op, dbl, lanes, d, s, va);
+}
+[[gnu::always_inline]] inline void MinMax(Ctx& c, bool max, bool dbl, int lanes, Xmm& d,
+                                          const Xmm& s, uint64_t va) {
+  if (UsualMxcsr(c)) [[likely]] {
+    Xmm r = d;
+    for (int i = 0; i < lanes; i++) {
+      bool pick_d;
+      if (dbl) {
+        double x = Lane<double>(d, i), y = Lane<double>(s, i);
+        pick_d = max ? x > y : x < y;
+        SetLane<uint64_t>(r, i, pick_d ? Lane<uint64_t>(d, i) : Lane<uint64_t>(s, i));
+      } else {
+        float x = Lane<float>(d, i), y = Lane<float>(s, i);
+        pick_d = max ? x > y : x < y;
+        SetLane<uint32_t>(r, i, pick_d ? Lane<uint32_t>(d, i) : Lane<uint32_t>(s, i));
+      }
+    }
+    d = r;
+    return;
+  }
+  MinMaxModel(c, max, dbl, lanes, d, s, va);
+}
+[[gnu::always_inline]] inline void Cmp(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s,
+                                       uint8_t pred, uint64_t va) {
+  if (pred < 8 && UsualMxcsr(c)) [[likely]] {
+    Xmm r = d;
+    for (int i = 0; i < lanes; i++) {
+      bool v;
+      double x = dbl ? Lane<double>(d, i) : double(Lane<float>(d, i));
+      double y = dbl ? Lane<double>(s, i) : double(Lane<float>(s, i));
+      switch (pred) {
+        case 0: v = x == y; break;
+        case 1: v = x < y; break;
+        case 2: v = x <= y; break;
+        case 3: v = __builtin_isunordered(x, y); break;
+        case 4: v = !(x == y); break;
+        case 5: v = !(x < y); break;
+        case 6: v = !(x <= y); break;
+        default: v = !__builtin_isunordered(x, y); break;
+      }
+      if (dbl) SetLane<uint64_t>(r, i, v ? ~uint64_t(0) : 0);
+      else SetLane<uint32_t>(r, i, v ? ~uint32_t(0) : 0);
+    }
+    d = r;
+    return;
+  }
+  CmpModel(c, dbl, lanes, d, s, pred, va);
+}
+[[gnu::always_inline]] inline void Sqrt(Ctx& c, bool dbl, int lanes, Xmm& d, const Xmm& s,
+                                        uint64_t va) {
+  if (UsualMxcsr(c)) [[likely]] {
+    Xmm r = d;
+    for (int i = 0; i < lanes; i++) {
+      if (dbl) SetLane<double>(r, i, __builtin_sqrt(Lane<double>(s, i)));
+      else SetLane<float>(r, i, __builtin_sqrtf(Lane<float>(s, i)));
+    }
+    d = r;
+    return;
+  }
+  SqrtModel(c, dbl, lanes, d, s, va);
 }
 
 }  // namespace recomp::sse

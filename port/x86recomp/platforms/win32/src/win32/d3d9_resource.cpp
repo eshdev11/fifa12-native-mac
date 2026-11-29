@@ -1,3 +1,6 @@
+#include <cstdlib>
+#include <vector>
+#include <set>
 // d3d9 resources: IDirect3DSurface9, IDirect3DTexture9,
 // IDirect3DCubeTexture9, vertex and index buffers, vertex declarations,
 // shaders and queries, and the device methods that create and bind them.
@@ -28,6 +31,7 @@ constexpr GUID kIID_IDirect3DResource9 = {0x05EEC05D, 0x8F7D, 0x4362, {0xB9, 0x9
 constexpr GUID kIID_IDirect3DSurface9 = {0x0CFBAF3A, 0x9FF6, 0x429A, {0x99, 0xB3, 0xA2, 0x79, 0x6A, 0xF8, 0xB8, 0x9B}};
 constexpr GUID kIID_IDirect3DBaseTexture9 = {0x580CA87E, 0x1D3C, 0x4D54, {0x99, 0x1D, 0xB7, 0xD3, 0xE3, 0xC2, 0x98, 0xCE}};
 constexpr GUID kIID_IDirect3DTexture9 = {0x85C31227, 0x3DE5, 0x4F00, {0x9B, 0x3A, 0xF1, 0x1A, 0xC3, 0x8C, 0x18, 0xB5}};
+constexpr GUID kIID_IDirect3DVolumeTexture9 = {0x2518526C, 0xE789, 0x4111, {0xA7, 0xB9, 0x47, 0xEF, 0x32, 0x8D, 0x13, 0xE6}};
 constexpr GUID kIID_IDirect3DCubeTexture9 = {0xFFF32F81, 0xD953, 0x473A, {0x92, 0x23, 0x93, 0xD6, 0x52, 0xAB, 0xA9, 0x3F}};
 constexpr GUID kIID_IDirect3DVertexBuffer9 = {0xB64BB1B5, 0xFD70, 0x4DF6, {0xBF, 0x91, 0x19, 0xD0, 0xA1, 0x24, 0x55, 0xE3}};
 constexpr GUID kIID_IDirect3DIndexBuffer9 = {0x7C9DD65E, 0xD3F7, 0x4529, {0xAC, 0xEE, 0x78, 0x58, 0x30, 0xAC, 0xDE, 0x35}};
@@ -65,6 +69,16 @@ uint32_t CubeTextureVtable() {
        "SetAutoGenFilterType", "GetAutoGenFilterType", "GenerateMipSubLevels",
        "GetLevelDesc", "GetCubeMapSurface", "LockRect", "UnlockRect",
        "AddDirtyRect"});
+}
+
+uint32_t VolumeTextureVtable() {
+  return com::Vtable(
+      "d3d9.dll", "IDirect3DVolumeTexture9",
+      {"QueryInterface", "AddRef", "Release", "GetDevice", "SetPrivateData",
+       "GetPrivateData", "FreePrivateData", "SetPriority", "GetPriority",
+       "PreLoad", "GetType", "SetLOD", "GetLOD", "GetLevelCount",
+       "SetAutoGenFilterType", "GetAutoGenFilterType", "GenerateMipSubLevels",
+       "GetLevelDesc", "GetVolumeLevel", "LockBox", "UnlockBox", "AddDirtyBox"});
 }
 
 uint32_t BufferVtable(bool index) {
@@ -406,6 +420,64 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateTexture", D3DDev9_CreateTexture, 
 }
 
 // (EdgeLength, Levels, Usage, Format, Pool, ppCubeTexture, pSharedHandle)
+// (Width, Height, Depth, Levels, Usage, Format, Pool, ppVolumeTexture, pSharedHandle)
+// A 3D texture: levels of w x h x d, each halved per level (to 1). Locks
+// see each level as depth slices of `slice` bytes; unlocks upload slice by
+// slice to the gfx 3D image.
+HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateVolumeTexture", D3DDev9_CreateVolumeTexture, 10) {
+  Device& d = *Dev(c);
+  uint32_t w = Arg(c, 1), h = Arg(c, 2), depth = Arg(c, 3), levels = Arg(c, 4);
+  uint32_t usage = Arg(c, 5), fmt = Arg(c, 6), pool = Arg(c, 7), out = Arg(c, 8);
+  Wr32(out, 0);
+  gfx::Format f = FormatFromD3D(fmt);
+  if (!w || !h || !depth || f == gfx::Format::Unknown || IsDepthFormat(f) ||
+      (usage & D3DUSAGE_RENDERTARGET)) {
+    WarnF("d3d9: CreateVolumeTexture %ux%ux%u fmt %X usage %X pool %u: not supported\n", w, h,
+          depth, fmt, usage, pool);
+    return D3DERR_INVALIDCALL;
+  }
+  uint32_t full = 1;
+  for (uint32_t s = std::max({w, h, depth}); s > 1; s >>= 1) full++;
+  if (!levels || levels > full) levels = full;
+  auto t = std::make_shared<Texture>();
+  t->device = Arg(c, 0);
+  t->volume = true;
+  t->width = w;
+  t->height = h;
+  t->depth = depth;
+  t->levels = levels;
+  t->usage = usage;
+  t->format = fmt;
+  t->pool = pool;
+  t->fmt = f;
+  for (uint32_t i = 0; i < levels; i++) {
+    Texture::Level l;
+    l.w = std::max(1u, w >> i);
+    l.h = std::max(1u, h >> i);
+    l.d = std::max(1u, depth >> i);
+    l.pitch = gfx::RowPitch(f, l.w);
+    l.slice = l.pitch * gfx::RowCount(f, l.h);
+    l.size = l.slice * l.d;
+    t->lv.push_back(l);
+  }
+  if (pool != D3DPOOL_SYSTEMMEM && pool != D3DPOOL_SCRATCH) {
+    gfx::ImageDesc id;
+    id.w = int(w);
+    id.h = int(h);
+    id.layers = int(depth);
+    id.levels = int(levels);
+    id.fmt = f;
+    id.kind = gfx::TextureKind::Tex3D;
+    t->tex = d.gfx->CreateImage(id);
+    if (!t->tex) return 0x8876017C;  // D3DERR_OUTOFVIDEOMEMORY
+  }
+  uint32_t ptr = com::Publish(t, VolumeTextureVtable());
+  Wr32(out, ptr);
+  RECOMP_TRACE("  CreateVolumeTexture %ux%ux%u x%u fmt %X pool %u -> %08X\n", w, h, depth,
+               levels, fmt, pool, ptr);
+  return D3D_OK;
+}
+
 HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateCubeTexture", D3DDev9_CreateCubeTexture, 8) {
   uint32_t out;
   uint32_t hr = NewTexture(*Dev(c), Arg(c, 0), true, Arg(c, 1), Arg(c, 1), Arg(c, 2),
@@ -589,9 +661,40 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::SetDepthStencilSurface", D3DDev9_SetDep
 }
 
 // (Sampler, pTexture)
+// RECOMP_DUMP_RT=<dir>: the first time each render-target texture is bound
+// for sampling, its level 0 is saved as <dir>/rt_<n>_<w>x<h>_f<fmt>.tga
+// (32-bit formats only). For checking textures a game composites at run
+// time, such as FIFA's kits.
+static void MaybeDumpRT(uint32_t guest) {
+  static const char* dir = std::getenv("RECOMP_DUMP_RT");
+  if (!dir || !*dir || !guest) return;
+  Texture* t = com::As<Texture>(guest);
+  if (!t || !t->tex || t->cube || t->volume || !(t->usage & D3DUSAGE_RENDERTARGET)) return;
+  if (t->format != D3DFMT_A8R8G8B8 && t->format != D3DFMT_X8R8G8B8) return;
+  static std::set<uint32_t> done;
+  static int n = 0;
+  if (n >= 200 || !done.insert(guest).second) return;
+  std::vector<uint8_t> px(size_t(t->width) * t->height * 4);
+  DeviceOf(t->device)->gfx->ReadImage(t->tex, 0, 0, gfx::Rect{0, 0, int(t->width), int(t->height)},
+                                      px.data(), t->width * 4);
+  char path[1024];
+  std::snprintf(path, sizeof path, "%s/rt_%03d_%ux%u_f%u.tga", dir, n++, t->width, t->height,
+                t->format);
+  if (FILE* f = std::fopen(path, "wb")) {
+    uint8_t h[18] = {0, 0, 2};
+    h[12] = uint8_t(t->width); h[13] = uint8_t(t->width >> 8);
+    h[14] = uint8_t(t->height); h[15] = uint8_t(t->height >> 8);
+    h[16] = 32; h[17] = 0x28;  // top-left origin, 8 alpha bits
+    std::fwrite(h, 1, 18, f);
+    std::fwrite(px.data(), 1, px.size(), f);
+    std::fclose(f);
+  }
+}
+
 HLE_NAMED("d3d9.dll", "IDirect3DDevice9::SetTexture", D3DDev9_SetTexture, 3) {
   int s = SamplerIndex(Arg(c, 1));
   if (s < 0) return D3DERR_INVALIDCALL;
+  MaybeDumpRT(Arg(c, 2));
   Bind(&Dev(c)->textures[s], Arg(c, 2));
   return D3D_OK;
 }
@@ -821,7 +924,9 @@ uint32_t TextureQueryInterface(Ctx& c) {
     Wr32(Arg(c, 2), Arg(c, 0));
     return D3D_OK;
   }
-  return QueryInterfaceFor(c, t->cube ? kIID_IDirect3DCubeTexture9 : kIID_IDirect3DTexture9);
+  return QueryInterfaceFor(c, t->cube     ? kIID_IDirect3DCubeTexture9
+                              : t->volume ? kIID_IDirect3DVolumeTexture9
+                                          : kIID_IDirect3DTexture9);
 }
 
 uint32_t SetPriority(Ctx& c) {
@@ -918,6 +1023,95 @@ HLE_NAMED("d3d9.dll", "IDirect3DCubeTexture9::UnlockRect", D3DCube9_UnlockRect, 
 }
 
 HLE_NAMED("d3d9.dll", "IDirect3DCubeTexture9::AddDirtyRect", D3DCube9_AddDirtyRect, 3) { return D3D_OK; }
+
+// ---- IDirect3DVolumeTexture9 ------------------------------------------------------------
+// The methods shared with the 2D textures, then the volume's own.
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::QueryInterface", D3DVol9_QueryInterface, 3) {
+  return TextureQueryInterface(c);
+}
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::AddRef", D3DVol9_AddRef, 1) { return com::AddRef(Arg(c, 0)); }
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::Release", D3DVol9_Release, 1) { return com::Release(Arg(c, 0)); }
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetDevice", D3DVol9_GetDevice, 2) {
+  return GetDeviceOf(c, Tex(c)->device);
+}
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetType", D3DVol9_GetType, 1) {
+  return 4;  // D3DRTYPE_VOLUMETEXTURE
+}
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::PreLoad", D3DVol9_PreLoad, 1) { return 0; }
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetLevelCount", D3DVol9_GetLevelCount, 1) {
+  return Tex(c)->levels;
+}
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::SetPriority", D3DVol9_SetPriority, 2) { return SetPriority(c); }
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetPriority", D3DVol9_GetPriority, 1) { return Tex(c)->priority; }
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::SetLOD", D3DVol9_SetLOD, 2) { return SetLOD(c); }
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetLOD", D3DVol9_GetLOD, 1) { return Tex(c)->lod; }
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::SetAutoGenFilterType", D3DVol9_SetAutoGenFilterType, 2) {
+  Tex(c)->autogen_filter = Arg(c, 1);
+  return D3D_OK;
+}
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetAutoGenFilterType", D3DVol9_GetAutoGenFilterType, 1) {
+  return Tex(c)->autogen_filter;
+}
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GenerateMipSubLevels", D3DVol9_GenerateMipSubLevels, 1) {
+  return 0;
+}
+
+// (Level, pDesc): D3DVOLUME_DESC {Format, Type, Usage, Pool, Width, Height, Depth}.
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetLevelDesc", D3DVol9_GetLevelDesc, 3) {
+  Texture* t = Tex(c);
+  uint32_t level = Arg(c, 1), desc = Arg(c, 2);
+  if (level >= t->levels) return D3DERR_INVALIDCALL;
+  const Texture::Level& l = t->lv[level];
+  const uint32_t v[7] = {t->format, 3 /* D3DRTYPE_VOLUME */, t->usage, t->pool, l.w, l.h, l.d};
+  for (int i = 0; i < 7; i++) Wr32(desc + 4 * i, v[i]);
+  return D3D_OK;
+}
+
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::GetVolumeLevel", D3DVol9_GetVolumeLevel, 3) {
+  WarnF("d3d9: IDirect3DVolumeTexture9::GetVolumeLevel: IDirect3DVolume9 not modelled\n");
+  Wr32(Arg(c, 2), 0);
+  return D3DERR_INVALIDCALL;
+}
+
+// (Level, pLockedVolume, pBox, Flags): D3DLOCKED_BOX {RowPitch, SlicePitch,
+// pBits}; D3DBOX {Left, Top, Right, Bottom, Front, Back}.
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::LockBox", D3DVol9_LockBox, 5) {
+  Texture* t = Tex(c);
+  uint32_t level = Arg(c, 1), locked = Arg(c, 2), box = Arg(c, 3);
+  if (level >= t->levels || !locked) return D3DERR_INVALIDCALL;
+  Texture::Level& l = t->lv[level];
+  if (!l.mem) l.mem = HeapAllocProcess(l.size, true);
+  uint32_t off = 0;
+  if (box) {
+    uint32_t left = Rd32(box), top = Rd32(box + 4), front = Rd32(box + 16);
+    off = front * l.slice + gfx::RowCount(t->fmt, top) * l.pitch + gfx::RowPitch(t->fmt, left);
+  }
+  Wr32(locked, l.pitch);
+  Wr32(locked + 4, l.slice);
+  Wr32(locked + 8, l.mem + off);
+  l.locked = true;
+  l.lock_readonly = (Arg(c, 4) & 0x10) != 0;  // D3DLOCK_READONLY
+  return D3D_OK;
+}
+
+// Uploads the whole level, slice by slice.
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::UnlockBox", D3DVol9_UnlockBox, 2) {
+  Texture* t = Tex(c);
+  uint32_t level = Arg(c, 1);
+  if (level >= t->levels) return D3DERR_INVALIDCALL;
+  Texture::Level& l = t->lv[level];
+  if (!l.locked) return D3DERR_INVALIDCALL;
+  l.locked = false;
+  if (l.lock_readonly || !t->tex || !l.mem) return D3D_OK;
+  Device* d = com::As<Device>(t->device);
+  if (!d) return D3D_OK;
+  for (uint32_t z = 0; z < l.d; z++)
+    d->gfx->UpdateImage(t->tex, int(level), int(z), {0, 0, int32_t(l.w), int32_t(l.h)},
+                        GPtr(l.mem + z * l.slice), l.pitch);
+  return D3D_OK;
+}
+
+HLE_NAMED("d3d9.dll", "IDirect3DVolumeTexture9::AddDirtyBox", D3DVol9_AddDirtyBox, 2) { return D3D_OK; }
 
 // ---- IDirect3DVertexBuffer9 / IDirect3DIndexBuffer9 ------------------------------------
 

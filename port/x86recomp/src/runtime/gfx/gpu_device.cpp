@@ -1380,8 +1380,13 @@ void r_color0(inout vec4 c) {
                                                                    : dummy_2d_;
       sc.tex[r] = dummy;
       auto it = textures_.find(d.textures[r]);
-      if (it != textures_.end() && it->second.cube == (want == hlsl::ParamType::SamplerCube) &&
-          want != hlsl::ParamType::Sampler3D)
+      // The bound texture when its kind matches the sampler's (a 3D image
+      // for a volume sampler: D3D9 volume textures, OpenGL 3D textures).
+      if (it != textures_.end() &&
+          (want == hlsl::ParamType::Sampler3D
+               ? it->second.kind == TextureKind::Tex3D
+               : it->second.cube == (want == hlsl::ParamType::SamplerCube) &&
+                     it->second.kind != TextureKind::Tex3D))
         sc.tex[r] = it->second.tex;
       SamplerKey sk = D3D9Sampler(d.sampler_states ? d.sampler_states[r] : nullptr);
 #if defined(__APPLE__)

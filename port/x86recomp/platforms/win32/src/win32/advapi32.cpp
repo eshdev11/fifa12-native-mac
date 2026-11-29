@@ -188,6 +188,55 @@ HLE("advapi32.dll", RegQueryValueExA, 6) {
   return kErrorSuccess;
 }
 
+// Wide forms: names narrowed (Windows-1252), string values (REG_SZ,
+// REG_EXPAND_SZ, REG_MULTI_SZ) widened byte by byte on the way out.
+HLE("advapi32.dll", RegOpenKeyExW, 5) {
+  std::lock_guard<std::mutex> l(g_reg_mu);
+  LoadOnce();
+  std::string base = RootName(Arg(c, 0));
+  if (base.empty()) return kErrorInvalidHandle;
+  std::string path = Join(base, Narrow(GWStr(Arg(c, 1))));
+  if (!g_reg.count(path)) return kErrorFileNotFound;
+  uint32_t h = g_next_hkey += 4;
+  g_open[h] = path;
+  Wr32(Arg(c, 4), h);
+  return kErrorSuccess;
+}
+
+HLE("advapi32.dll", RegQueryValueExW, 6) {
+  std::lock_guard<std::mutex> l(g_reg_mu);
+  LoadOnce();
+  std::string key = RootName(Arg(c, 0));
+  uint32_t type_out = Arg(c, 3), data = Arg(c, 4), size_ptr = Arg(c, 5);
+  auto k = g_reg.find(key);
+  if (k == g_reg.end()) return kErrorInvalidHandle;
+  std::string name = Arg(c, 1) ? Narrow(GWStr(Arg(c, 1))) : std::string();
+  auto v = k->second.find(Lower(name));
+  if (v == k->second.end()) {
+    RECOMP_TRACE("  RegQueryValueExW(%s, %s): not found\n", key.c_str(), name.c_str());
+    return kErrorFileNotFound;
+  }
+  const uint32_t type = v->second.type;
+  std::vector<uint8_t> out;
+  if (type == 1 || type == 2 || type == 7) {
+    for (uint8_t ch : v->second.data) {
+      out.push_back(ch);
+      out.push_back(0);
+    }
+  } else {
+    out.assign(v->second.data.begin(), v->second.data.end());
+  }
+  if (type_out) Wr32(type_out, type);
+  uint32_t n = uint32_t(out.size());
+  if (!size_ptr) return data ? kErrorInvalidHandle : kErrorSuccess;
+  uint32_t cap = Rd32(size_ptr);
+  Wr32(size_ptr, n);
+  if (!data) return kErrorSuccess;
+  if (cap < n) return kErrorMoreData;
+  std::memcpy(GPtr(data), out.data(), n);
+  return kErrorSuccess;
+}
+
 HLE("advapi32.dll", RegSetValueExA, 6) {
   std::lock_guard<std::mutex> l(g_reg_mu);
   LoadOnce();

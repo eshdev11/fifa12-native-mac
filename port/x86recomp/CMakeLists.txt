@@ -271,6 +271,7 @@ add_subdirectory(tools/lifter_x86)
 # (x86/runtime.h).
 add_library(recomp_x86 SHARED
   src/x86/dispatch.cpp
+  src/x86/genexec.cpp
   src/x86/process.cpp
   src/x86/hle.cpp
   src/x86/present.cpp
@@ -296,6 +297,16 @@ function(recomp_add_lifted target dir)
   recomp_add_lifted_files(${target} ${_gen} ${ARGN})
 endfunction()
 # The same over a known list of generated files (a build-time lift):
+# ThinLTO across lifted files and the host CPU to tune for (both after
+# Awis13/x86recomp liberty, used by the GTA IV port). The game's
+# executable must link with -flto=thin when RECOMP_LTO is on.
+option(RECOMP_LTO "ThinLTO of lifted code" OFF)
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+  set(RECOMP_HOST_CPU "apple-m1" CACHE STRING "-mcpu for lifted code")
+else()
+  set(RECOMP_HOST_CPU "" CACHE STRING "-mcpu for lifted code")
+endif()
+
 # recomp_add_lifted_files(<target> <file>... [LINK <platform library>]).
 function(recomp_add_lifted_files target)
   cmake_parse_arguments(PARSE_ARGV 1 _l "" "" "LINK")
@@ -319,9 +330,17 @@ function(recomp_add_lifted_files target)
   # debug info for 100+ MB of generated source is not useful.
   # -fnon-call-exceptions: guest access violations are raised from the
   # SIGSEGV handler and may unwind (GuestResume) out of the faulting frame.
+  # No stack protector (from Awis13/x86recomp liberty): the guest stack is
+  # in guest memory, so canaries on host frames guard nothing.
   target_compile_options(${target} PRIVATE -O2 -g0 -fno-strict-aliasing
-                         -fnon-call-exceptions ${RECOMP_X87_FP_FLAGS}
-                         ${RECOMP_FAULT_FRAME_FLAGS})
+                         -fnon-call-exceptions -fno-stack-protector
+                         ${RECOMP_X87_FP_FLAGS} ${RECOMP_FAULT_FRAME_FLAGS})
+  if(RECOMP_HOST_CPU)
+    target_compile_options(${target} PRIVATE -mcpu=${RECOMP_HOST_CPU})
+  endif()
+  if(RECOMP_LTO)
+    target_compile_options(${target} PRIVATE -flto=thin)
+  endif()
 endfunction()
 
 # recomp_add_lift_tests(EXE <exe> SYMBOLS <dir> MANIFEST <file> [X64]):

@@ -273,13 +273,15 @@ int main(int argc, char** argv) {
         const uint16_t e = p.mem.read<uint16_t>(b + rel_rva + off + k);
         if ((e >> 12) != 3) continue;  // IMAGE_REL_BASED_HIGHLOW
         const uint64_t at = b + page + (e & 0xFFF);
-        if (at < m.text_lo || at + 4 > m.text_hi) continue;  // data: scanned above
+        // All of them, data too: the aligned scan above misses unaligned
+        // tables (msvcr90's x87 math dispatch tables sit at odd addresses).
         candidate(&m, p.mem.read<uint32_t>(at), &from_data_ptrs);
       }
       off += block;
     }
   }
   size_t recovered_tables = 0;
+  std::map<uint64_t, uint64_t> undecoded_tables, single_target_tables;  // jmp -> function
   while (!work.empty()) {
     uint64_t e = work.front();
     work.pop_front();
@@ -292,11 +294,17 @@ int main(int argc, char** argv) {
       more = false;
       for (const auto& [va, in] : f.insns) {
         std::vector<uint64_t> targets;
-        if (p.jumptables.count(va) ||
-            !lifter::RecoverJumpTable(p, f, in, &targets))
-          continue;
-        p.jumptables[va] = std::move(targets);
-        recovered_tables++;
+        if (!lifter::RecoverJumpTable(p, f, in, &targets)) continue;
+        // Ghidra's table may hold only some cases (FIFA 12's two-level
+        // switches: one of ten): merge, and rebuild only if it grew.
+        auto& t = p.jumptables[va];
+        const bool was_known = !t.empty();
+        std::set<uint64_t> merged(t.begin(), t.end());
+        const size_t before = merged.size();
+        merged.insert(targets.begin(), targets.end());
+        if (merged.size() == before) continue;
+        t.assign(merged.begin(), merged.end());
+        if (!was_known) recovered_tables++;
         more = true;
       }
       if (more) {
@@ -304,6 +312,21 @@ int main(int argc, char** argv) {
         lifter::BuildFunction(p, dec, e, &f);
       }
     }
+    // Coverage (after recomp-kit): every table-shaped jump in a function
+    // that is really entered (not a weak guess), and whether its cases are
+    // known. An undecoded one only fails when that switch runs, so list
+    // them all now.
+    if (!p.weak.count(e))
+      for (const auto& [va, in] : f.insns) {
+        const auto& m0 = in.ops[0];
+        if (!in.ok || in.d.mnemonic != ZYDIS_MNEMONIC_JMP ||
+            m0.type != ZYDIS_OPERAND_TYPE_MEMORY || m0.mem.index == ZYDIS_REGISTER_NONE ||
+            m0.mem.scale != (p.x64 ? 4 : 4) || m0.mem.base != ZYDIS_REGISTER_NONE)
+          continue;
+        auto jt = p.jumptables.find(va);
+        if (jt == p.jumptables.end() || jt->second.empty()) undecoded_tables[va] = e;
+        else if (jt->second.size() == 1) single_target_tables[va] = e;
+      }
     for (const auto* s : {&f.direct_calls, &f.tail_calls, &f.setjmp_returns})
       for (uint64_t t : *s) {
         if (!p.InText(t)) continue;
@@ -335,6 +358,17 @@ int main(int argc, char** argv) {
 
   // Pass 2: final CFGs and emission.
   std::filesystem::create_directories(outdir);
+  {
+    std::printf("switch coverage: %zu table jumps undecoded, %zu with a single target "
+                "(see jumptable_gaps.txt)\n",
+                undecoded_tables.size(), single_target_tables.size());
+    std::ofstream g(outdir + "/../jumptable_gaps.txt");
+    g << "# kind\tjmp\tfunction\n";
+    for (const auto& [va, fn] : undecoded_tables)
+      g << "undecoded\t" << std::hex << va << "\t" << fn << std::dec << "\n";
+    for (const auto& [va, fn] : single_target_tables)
+      g << "single\t" << std::hex << va << "\t" << fn << std::dec << "\n";
+  }
   lifter::Emitter em(p, dec);
   lifter::EmitStats stats;
   std::map<std::string, std::string> files;
