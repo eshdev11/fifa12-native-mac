@@ -211,7 +211,7 @@ void Bind(uint32_t* slot, uint32_t obj);
 // offscreen plain): published with refcount 1, kept in *keep if given.
 uint32_t NewSurface(Device& d, uint32_t device, Surface::Kind kind, uint32_t w,
                     uint32_t h, uint32_t fmt, uint32_t usage, uint32_t pool,
-                    std::shared_ptr<Surface>* keep);
+                    std::shared_ptr<Surface>* keep, uint32_t samples = 0);
 
 // The gfx render targets and depth buffer for the current bindings.
 void BindTargets(Device& d);

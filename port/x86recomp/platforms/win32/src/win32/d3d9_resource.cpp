@@ -371,18 +371,29 @@ void FillLevel(Texture& t, uint32_t face, uint32_t level, const uint8_t* src,
 
 uint32_t NewSurface(Device& d, uint32_t device, Surface::Kind kind, uint32_t w,
                     uint32_t h, uint32_t fmt, uint32_t usage, uint32_t pool,
-                    std::shared_ptr<Surface>* keep) {
+                    std::shared_ptr<Surface>* keep, uint32_t samples) {
   auto s = std::make_shared<Surface>();
   s->kind = kind;
   s->device = device;
-  s->desc = {fmt, D3DRTYPE_SURFACE, usage, pool, 0, 0, w, h};
+  s->desc = {fmt, D3DRTYPE_SURFACE, usage, pool, samples, 0, w, h};
   gfx::Format f = FormatFromD3D(fmt);
   switch (kind) {
     case Surface::Kind::DepthStencil:
-      s->depth = d.gfx->CreateDepth(int(w), int(h), f);
+      s->depth = samples > 1 ? d.gfx->CreateDepthMs(int(w), int(h), f, int(samples))
+                             : d.gfx->CreateDepth(int(w), int(h), f);
       break;
     case Surface::Kind::RenderTarget:
-      s->tex = d.gfx->CreateTexture(int(w), int(h), 1, f, true);
+      if (samples > 1) {
+        gfx::ImageDesc id;
+        id.w = int(w);
+        id.h = int(h);
+        id.fmt = f;
+        id.color_target = true;
+        id.samples = int(samples);
+        s->tex = d.gfx->CreateImage(id);
+      } else {
+        s->tex = d.gfx->CreateTexture(int(w), int(h), 1, f, true);
+      }
       break;
     case Surface::Kind::Offscreen:
       s->pitch = gfx::RowPitch(f, w);
@@ -538,14 +549,16 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateIndexBuffer", D3DDev9_CreateIndex
 // ppSurface, pSharedHandle)
 HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateRenderTarget", D3DDev9_CreateRenderTarget, 9) {
   Device* d = Dev(c);
-  uint32_t fmt = Arg(c, 3), out = Arg(c, 7);
-  if (!IsRenderTargetFormat(fmt) || Arg(c, 4) != 0) {
+  uint32_t fmt = Arg(c, 3), out = Arg(c, 7), ms = Arg(c, 4);
+  // MultiSample: none, or 2x/4x (CheckDeviceMultiSampleType's offer).
+  if (!IsRenderTargetFormat(fmt) || (ms != 0 && ms != 2 && ms != 4) ||
+      (ms && !d->gfx->SupportsSamples(FormatFromD3D(fmt), int(ms)))) {
     Wr32(out, 0);
     return D3DERR_INVALIDCALL;
   }
   Wr32(out, NewSurface(*d, Arg(c, 0), Surface::Kind::RenderTarget, Arg(c, 1),
                        Arg(c, 2), fmt, D3DUSAGE_RENDERTARGET, D3DPOOL_DEFAULT,
-                       nullptr));
+                       nullptr, ms));
   return D3D_OK;
 }
 
@@ -553,14 +566,15 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateRenderTarget", D3DDev9_CreateRend
 // ppSurface, pSharedHandle)
 HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateDepthStencilSurface", D3DDev9_CreateDepthStencilSurface, 9) {
   Device* d = Dev(c);
-  uint32_t fmt = Arg(c, 3), out = Arg(c, 7);
-  if (!IsDepthFormat(FormatFromD3D(fmt)) || Arg(c, 4) != 0) {
+  uint32_t fmt = Arg(c, 3), out = Arg(c, 7), ms = Arg(c, 4);
+  if (!IsDepthFormat(FormatFromD3D(fmt)) || (ms != 0 && ms != 2 && ms != 4) ||
+      (ms && !d->gfx->SupportsSamples(FormatFromD3D(fmt), int(ms)))) {
     Wr32(out, 0);
     return D3DERR_INVALIDCALL;
   }
   Wr32(out, NewSurface(*d, Arg(c, 0), Surface::Kind::DepthStencil, Arg(c, 1),
                        Arg(c, 2), fmt, D3DUSAGE_DEPTHSTENCIL, D3DPOOL_DEFAULT,
-                       nullptr));
+                       nullptr, ms));
   return D3D_OK;
 }
 

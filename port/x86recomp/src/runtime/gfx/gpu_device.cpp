@@ -599,6 +599,7 @@ class GpuDevice final : public Device {
       if (e.tex == id) e = {}, bound = true;
     if (bound) BindTarget();
     SDL_ReleaseGPUTexture(dev_, it->second.tex);
+    if (it->second.resolved) SDL_ReleaseGPUTexture(dev_, it->second.resolved);
     textures_.erase(it);
     tex_gen_++;
     fs_dirty_ = true;
@@ -690,6 +691,25 @@ class GpuDevice final : public Device {
 
 
   DepthId CreateDepth(int w, int h, Format fmt) override { return NewDepth(w, h, 0, fmt); }
+  DepthId CreateDepthMs(int w, int h, Format fmt, int samples) override {
+    return NewDepth(w, h, 0, fmt, samples);
+  }
+  bool SupportsSamples(Format fmt, int samples) override {
+    if (samples <= 1) return true;
+    SDL_GPUTextureFormat f;
+    switch (fmt) {
+      case Format::D16: f = SDL_GPU_TEXTUREFORMAT_D16_UNORM; break;
+      case Format::D24X8: f = depth24_; break;
+      case Format::D32: f = SDL_GPU_TEXTUREFORMAT_D32_FLOAT; break;
+      case Format::D24S8: case Format::D15S1: f = depth24s8_; break;
+      default: f = GpuFormat(fmt); break;
+    }
+    return SDL_GPUTextureSupportsSampleCount(dev_, f, SampleCount(samples));
+  }
+  static SDL_GPUSampleCount SampleCount(int n) {
+    return n >= 8 ? SDL_GPU_SAMPLECOUNT_8 : n >= 4 ? SDL_GPU_SAMPLECOUNT_4
+         : n >= 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1;
+  }
   DepthId CreateDepthArray(int w, int h, int layers, Format fmt) override {
     return layers > 0 ? NewDepth(w, h, layers, fmt) : 0;
   }
@@ -731,9 +751,10 @@ class GpuDevice final : public Device {
   }
 
   // A 2D depth target (layers 0) or a 2D array of `layers`.
-  DepthId NewDepth(int w, int h, int layers, Format fmt) {
+  DepthId NewDepth(int w, int h, int layers, Format fmt, int samples = 1) {
     std::lock_guard<std::recursive_mutex> l(mu_);
     Depth d;
+    d.samples = samples > 1 && !layers ? samples : 1;
     d.w = w;
     d.h = h;
     d.layers = std::max(layers, 1);
@@ -761,6 +782,10 @@ class GpuDevice final : public Device {
     ti.height = Uint32(h);
     ti.layer_count_or_depth = Uint32(d.layers);
     ti.num_levels = 1;
+    if (d.samples > 1) {
+      ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+      ti.sample_count = SampleCount(d.samples);
+    }
     d.tex = SDL_CreateGPUTexture(dev_, &ti);
     if (!d.tex) {
       WarnF("gfx: CreateDepth %dx%d fmt %u failed: %s\n", w, h, unsigned(fmt), SDL_GetError());
@@ -826,6 +851,16 @@ class GpuDevice final : public Device {
     SDL_GPUTexture* s = target(src, &sw, &sh);
     SDL_GPUTexture* d = target(dst, &dw, &dh);
     if (!s || !d) return;
+    // A multisampled source (D3D9's resolve: StretchRect from a
+    // multisampled surface) is resolved into its single-sampled twin first,
+    // then copied as any other (NFSU2Recomp's rule: resolve before a read).
+    if (src.tex) {
+      auto it = textures_.find(src.tex);
+      if (it != textures_.end() && it->second.samples > 1) {
+        s = ResolvedOf(src.tex);
+        if (!s) return;
+      }
+    }
     Rect a = Clip(sr, sw, sh), b = Clip(dr, dw, dh);
     if (a.right <= a.left || a.bottom <= a.top || b.right <= b.left || b.bottom <= b.top) return;
     // Draws recorded so far come first (into either texture).
@@ -848,6 +883,39 @@ class GpuDevice final : public Device {
     bi.filter = linear ? SDL_GPU_FILTER_LINEAR : SDL_GPU_FILTER_NEAREST;
     SDL_BlitGPUTexture(cmd, &bi);
     Submit(cmd);
+  }
+
+  // A multisampled colour target's samples averaged into its
+  // single-sampled twin (made on first use), after the draws so far.
+  SDL_GPUTexture* ResolvedOf(TextureId id) {
+    auto found = textures_.find(id);
+    if (found == textures_.end()) return nullptr;
+    auto& t = found->second;
+    if (!t.resolved) {
+      SDL_GPUTextureCreateInfo ti{};
+      ti.type = SDL_GPU_TEXTURETYPE_2D;
+      ti.format = GpuFormat(t.fmt);
+      ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+      ti.width = Uint32(t.w);
+      ti.height = Uint32(t.h);
+      ti.layer_count_or_depth = 1;
+      ti.num_levels = 1;
+      t.resolved = SDL_CreateGPUTexture(dev_, &ti);
+      if (!t.resolved) {
+        WarnF("gfx: resolve target %dx%d: %s\n", t.w, t.h, SDL_GetError());
+        return nullptr;
+      }
+    }
+    Flush();
+    SDL_GPUCommandBuffer* cmd = Begin();
+    SDL_GPUColorTargetInfo ct{};
+    ct.texture = t.tex;
+    ct.load_op = SDL_GPU_LOADOP_LOAD;
+    ct.store_op = SDL_GPU_STOREOP_RESOLVE_AND_STORE;
+    ct.resolve_texture = t.resolved;
+    SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr));
+    Submit(cmd);
+    return t.resolved;
   }
 
   // ---- 2D
@@ -1494,6 +1562,8 @@ void r_color0(inout vec4 c) {
     t.kind = d.kind;
     t.cube = d.kind == TextureKind::Cube;
     t.storage = d.storage;
+    t.samples = d.samples > 1 && d.color_target && d.kind == TextureKind::Tex2D ? d.samples : 1;
+    if (t.samples > 1) t.levels = 1;
     SDL_GPUTextureCreateInfo ti{};
     ti.type = d.kind == TextureKind::Cube         ? SDL_GPU_TEXTURETYPE_CUBE
               : d.kind == TextureKind::Tex2DArray ? SDL_GPU_TEXTURETYPE_2D_ARRAY
@@ -1506,7 +1576,13 @@ void r_color0(inout vec4 c) {
     ti.width = Uint32(d.w);
     ti.height = Uint32(d.h);
     ti.layer_count_or_depth = Uint32(d.layers);
-    ti.num_levels = Uint32(d.levels);
+    ti.num_levels = Uint32(t.levels);
+    if (t.samples > 1) {
+      // Multisampled: a colour target only (Metal cannot sample one as a
+      // plain texture); StretchRect resolves it (ResolvedOf).
+      ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+      ti.sample_count = SampleCount(t.samples);
+    }
     t.tex = SDL_CreateGPUTexture(dev_, &ti);
     if (!t.tex) {
       WarnF("gfx: CreateImage %dx%dx%d x%d fmt %u failed: %s\n", d.w, d.h, d.layers, d.levels,
@@ -1522,7 +1598,7 @@ void r_color0(inout vec4 c) {
     // blended into before its colour is ever cleared; NaNs in a float
     // target that would stay for good).
     if (t.rt)
-      for (int level = 0; level < d.levels; level++) ClearImage(id, level, Color{0, 0, 0, 0});
+      for (int level = 0; level < t.levels; level++) ClearImage(id, level, Color{0, 0, 0, 0});
     return id;
   }
 
@@ -1552,7 +1628,7 @@ void r_color0(inout vec4 c) {
     const Tex& t = it->second;
     const Rect c = Clip(r, LevelSize(t.w, level), LevelSize(t.h, level));
     const uint32_t w = uint32_t(c.right - c.left), h = uint32_t(c.bottom - c.top);
-    if (!w || !h || IsCompressed(t.fmt)) return;
+    if (!w || !h || IsCompressed(t.fmt) || t.samples > 1) return;
     Flush();
     const uint32_t row = RowPitch(t.fmt, w), size = row * h;
     SDL_GPUTransferBufferCreateInfo tbi{};
@@ -1965,6 +2041,8 @@ void r_color0(inout vec4 c) {
     bool cube = false;
     TextureKind kind = TextureKind::Tex2D;
     bool storage = false;  // a compute stage's read-write image
+    int samples = 1;       // multisampled colour target (StretchRect resolves it)
+    SDL_GPUTexture* resolved = nullptr;  // its single-sampled twin, made on first resolve
   };
   struct Depth {
     SDL_GPUTexture* tex = nullptr;
@@ -1972,6 +2050,7 @@ void r_color0(inout vec4 c) {
     Format fmt = Format::Unknown;
     SDL_GPUTextureFormat gpu_format = SDL_GPU_TEXTUREFORMAT_INVALID;
     bool stencil = false;
+    int samples = 1;
     float bias_scale = 8388608.0f;  // float depth: 2^23 per unit of depth range
   };
   struct Upload {
@@ -2113,7 +2192,7 @@ void r_color0(inout vec4 c) {
   // current_extra_, current_depth_).
   void BindTarget() {
     SDL_GPUTexture* color = backbuffer_;
-    int w = bb_w_, h = bb_h_;
+    int w = bb_w_, h = bb_h_, samples = 1;
     bool alpha = false;
     std::array<SDL_GPUTexture*, 4> targets{};
     std::array<uint8_t, 4> fmts{};
@@ -2128,6 +2207,7 @@ void r_color0(inout vec4 c) {
         h = LevelSize(it->second.h, current_level_);
         alpha = HasAlpha(it->second.fmt);
         fmts[0] = uint8_t(GpuFormat(it->second.fmt));
+        samples = it->second.samples;
       }
     }
     targets[0] = color;
@@ -2142,7 +2222,7 @@ void r_color0(inout vec4 c) {
     const Depth* d = nullptr;
     auto dit = depths_.find(current_depth_);
     if (dit != depths_.end()) d = &dit->second;
-    SetPass(targets, fmts, d, w, h, alpha, levels);
+    SetPass(targets, fmts, d, w, h, alpha, levels, 0, samples);
   }
 
   // A pass with the back buffer's format (back and front buffer).
@@ -2154,7 +2234,7 @@ void r_color0(inout vec4 c) {
 
   void SetPass(const std::array<SDL_GPUTexture*, 4>& colors, const std::array<uint8_t, 4>& fmts,
                const Depth* d, int w, int h, bool alpha, const std::array<int, 4>& levels = {},
-               int depth_layer = 0) {
+               int depth_layer = 0, int samples = 1) {
     SDL_GPUTexture* depth = d ? d->tex : nullptr;
     if (colors == pass_colors_ && levels == pass_levels_ && depth == pass_depth_ &&
         depth_layer == pass_depth_layer_)
@@ -2174,6 +2254,7 @@ void r_color0(inout vec4 c) {
     pass_stencil_ = d && d->stencil;
     pass_depth_format_ = d ? d->gpu_format : SDL_GPU_TEXTUREFORMAT_INVALID;
     pass_bias_scale_ = d ? d->bias_scale : 1.0f;
+    pass_samples_ = samples;
   }
 
   // Whether recorded draws or queued uploads use `t`.
@@ -2888,7 +2969,9 @@ void r_color0(inout vec4 c) {
     k.s_func = SDL_GPU_COMPAREOP_ALWAYS;
     k.depth_format = uint8_t(pass_depth_format_);
     // Fixed-function draws write target 0 only.
-    k.targets = uint8_t(pass_targets_);
+    // The pass's sample count in bits 4-5 (log2): pipelines must match it.
+    k.targets = uint8_t(pass_targets_ | (pass_samples_ >= 8 ? 3 : pass_samples_ >= 4 ? 2
+                                         : pass_samples_ >= 2 ? 1 : 0) << 4);
     for (int i = 0; i < 4; i++) k.fmt[i] = i < pass_targets_ ? pass_fmts_[i] : 0;
     return k;
   }
@@ -2951,7 +3034,8 @@ void r_color0(inout vec4 c) {
   SDL_GPUGraphicsPipeline* CreatePipeline(const PipelineKey& k, SDL_GPUShader* vs,
                                           SDL_GPUShader* fs, const uint8_t* alpha) {
     SDL_GPUColorTargetDescription ctds[4]{};
-    for (int i = 0; i < k.targets; i++) {
+    const int ntargets = k.targets & 7;
+    for (int i = 0; i < ntargets; i++) {
       SDL_GPUColorTargetDescription& ctd = ctds[i];
       ctd.format = SDL_GPUTextureFormat(k.fmt[i]);
       ctd.blend_state.enable_blend = k.blend != 0;
@@ -2977,7 +3061,7 @@ void r_color0(inout vec4 c) {
       pi.rasterizer_state.depth_bias_constant_factor = k.bias_const;
       pi.rasterizer_state.depth_bias_slope_factor = k.bias_slope;
     }
-    pi.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    pi.multisample_state.sample_count = SampleCount(1 << (k.targets >> 4));
     auto& ds = pi.depth_stencil_state;
     ds.enable_depth_test = k.depth_test != 0;
     ds.enable_depth_write = k.depth_write != 0;
@@ -2989,7 +3073,7 @@ void r_color0(inout vec4 c) {
     ds.compare_mask = k.s_read;
     ds.write_mask = k.s_write;
     pi.target_info.color_target_descriptions = ctds;
-    pi.target_info.num_color_targets = k.targets;
+    pi.target_info.num_color_targets = Uint32(ntargets);
     pi.target_info.has_depth_stencil_target = k.depth_format != SDL_GPU_TEXTUREFORMAT_INVALID;
     pi.target_info.depth_stencil_format = SDL_GPUTextureFormat(k.depth_format);
     SDL_GPUGraphicsPipeline* p = SDL_CreateGPUGraphicsPipeline(dev_, &pi);
@@ -3977,6 +4061,7 @@ void r_color0(inout vec4 c) {
   bool pass_alpha_ = false, pass_stencil_ = false;
   SDL_GPUTextureFormat pass_depth_format_ = SDL_GPU_TEXTUREFORMAT_INVALID;
   float pass_bias_scale_ = 1.0f;
+  int pass_samples_ = 1;  // the pass's colour (and depth) sample count
   bool pass_clear_color_ = false, pass_clear_depth_ = false, pass_clear_stencil_ = false;
   SDL_FColor clear_color_{0, 0, 0, 1};
   float clear_depth_ = 1;

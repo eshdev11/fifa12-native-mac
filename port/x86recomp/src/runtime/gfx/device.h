@@ -263,6 +263,9 @@ struct ImageDesc {
   Format fmt = Format::R8G8B8A8;
   TextureKind kind = TextureKind::Tex2D;
   bool color_target = false, storage = false;
+  // Multisampled colour target (2D, one level, not sampled: StretchRect
+  // resolves it, as D3D9's multisampled render target surfaces).
+  int samples = 1;
 };
 
 enum class Topology : uint8_t { PointList, LineList, LineStrip, TriangleList, TriangleStrip };
@@ -393,6 +396,13 @@ class Device {
   virtual void UpdateCubeTexture(TextureId t, int face, int level, const Rect& r,
                                  const void* src, uint32_t pitch) = 0;
   virtual DepthId CreateDepth(int w, int h, Format fmt) = 0;
+  // A multisampled depth target (samples > 1), for multisampled colour
+  // targets; 0 where the backend has none.
+  virtual DepthId CreateDepthMs(int w, int h, Format fmt, int samples) {
+    return samples > 1 ? 0 : CreateDepth(w, h, fmt);
+  }
+  // Whether colour (or depth) targets of `fmt` can have `samples` samples.
+  virtual bool SupportsSamples(Format fmt, int samples) { (void)fmt; return samples <= 1; }
   virtual void DestroyDepth(DepthId d) = 0;
 
   // ---- render target (color 0 = back buffer; Present copies it to the
