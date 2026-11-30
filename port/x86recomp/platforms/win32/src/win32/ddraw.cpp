@@ -43,6 +43,12 @@ using guest::DDSURFACEDESC2;
 namespace {
 
 constexpr guest::GUID kIID_IDirectDraw7 = {0x15e65ec0, 0x3b9c, 0x11d2, {0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b}};
+// The older interfaces: their methods are a prefix of IDirectDraw7's, in
+// the same slots (GetAvailableVidMem from IDirectDraw2 on), so the one
+// object answers for them (FIFA 12 asks for its video memory this way).
+constexpr guest::GUID kIID_IDirectDraw = {0x6C14DB80, 0xA733, 0x11CE, {0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5, 0x60}};
+constexpr guest::GUID kIID_IDirectDraw2 = {0xB3A6F3E0, 0x2B43, 0x11CF, {0xA2, 0xDE, 0x00, 0xAA, 0x00, 0xB9, 0x33, 0x56}};
+constexpr guest::GUID kIID_IDirectDraw4 = {0x9C59509A, 0x39BD, 0x11D1, {0x8C, 0x4A, 0x00, 0xC0, 0x4F, 0xD9, 0x30, 0xC5}};
 constexpr guest::GUID kIID_IDirectDrawSurface7 = {0x06675a80, 0x3b9b, 0x11d2, {0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b}};
 constexpr guest::GUID kIID_IDirectDrawGammaControl = {0x69C11C3E, 0xB46B, 0x11D1, {0xAD, 0x7A, 0x00, 0xC0, 0x4F, 0xC2, 0x9B, 0x4E}};
 
@@ -616,6 +622,19 @@ HLE("ddraw.dll", DirectDrawEnumerateExA, 3) {
   return DD_OK;
 }
 
+// DirectDrawCreate(guid, out, outer): IDirectDraw, here the IDirectDraw7
+// object (see kIID_IDirectDraw).
+HLE("ddraw.dll", DirectDrawCreate, 3) {
+  uint32_t guid = Arg(c, 0), out = Arg(c, 1);
+  if (guid > 2 && Rd32(guid)) {  // only the primary display (NULL GUID)
+    Wr32(out, 0);
+    return DDERR_INVALIDPARAMS;
+  }
+  auto dd = std::make_shared<DirectDraw>();
+  Wr32(out, com::Publish(dd, DirectDrawVtable()));
+  return DD_OK;
+}
+
 HLE("ddraw.dll", DirectDrawCreateEx, 4) {
   uint32_t guid = Arg(c, 0), out = Arg(c, 1), iid = Arg(c, 2);
   if (guid > 2 && Rd32(guid)) {  // only the primary display (NULL GUID)
@@ -632,7 +651,8 @@ HLE("ddraw.dll", DirectDrawCreateEx, 4) {
 
 HLE_NAMED("ddraw.dll", "IDirectDraw7::QueryInterface", DD7_QueryInterface, 3) {
   uint32_t self = Arg(c, 0), iid = Arg(c, 1), out = Arg(c, 2);
-  if (com::GuidEq(iid, kIID_IDirectDraw7)) {
+  if (com::GuidEq(iid, kIID_IDirectDraw7) || com::GuidEq(iid, kIID_IDirectDraw4) ||
+      com::GuidEq(iid, kIID_IDirectDraw2) || com::GuidEq(iid, kIID_IDirectDraw)) {
     com::AddRef(self);
     Wr32(out, self);
     return DD_OK;

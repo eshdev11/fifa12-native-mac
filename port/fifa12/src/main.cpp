@@ -1,3 +1,4 @@
+#include <sys/stat.h>
 // FIFA 12 (PC 1.5.0.0) on the x86recomp Win32 runtime.
 //
 //   fifa12 [game dir]
@@ -26,7 +27,7 @@ recomp::win32::GameConfig MakeConfig() {
   g.registry = {
       {"HKLM\\Software\\EA Sports\\FIFA 12", "Install Dir", kInstallDir},
   };
-  g.video_memory_mb = 512;
+  g.video_memory_mb = 1024;  // under 2 GB: 32-bit games read it signed
 
   // The VC++ 2008 runtime, translated from the game's own redistributable:
   // static imports, attached before fifa.exe starts. msvcp90 imports
@@ -50,6 +51,35 @@ recomp::win32::GameConfig MakeConfig() {
 
 }  // namespace
 
+// FIFA 12 reads its graphics settings from My Documents\FIFA 12\fifasetup.ini,
+// which its Windows setup tool (fifaconfig.exe) writes. Without one it uses
+// fifasetup_default.ini: rendering quality 1, the lowest. On first run this
+// writes the highest level instead (VideoCardsLevelDetails.xml's level 3);
+// an existing file, the player's own choice, is never replaced.
+static void WriteDefaultSettings() {
+  std::string base;
+  if (const char* x = std::getenv("XDG_DATA_HOME"); x && *x)
+    base = std::string(x) + "/fifa12";
+  else if (const char* h = std::getenv("HOME"); h && *h)
+    base = std::string(h) + "/Library/Application Support/fifa12";
+  else
+    return;
+  const std::string dir = base + "/drive_c/Documents and Settings/Player/My Documents/FIFA 12";
+  const std::string ini = dir + "/fifasetup.ini";
+  if (std::FILE* f = std::fopen(ini.c_str(), "rb")) {
+    std::fclose(f);
+    return;
+  }
+  for (size_t i = 1; i <= dir.size(); i++)
+    if (i == dir.size() || dir[i] == '/') mkdir(dir.substr(0, i).c_str(), 0755);
+  if (std::FILE* f = std::fopen(ini.c_str(), "wb")) {
+    std::fputs("RESOLUTIONWIDTH = 1920\r\nRESOLUTIONHEIGHT = 1080\r\nASPECTRATIO = 1.77777\r\n"
+               "RENDERINGQUALITY = 3\r\nMSAA_LEVEL = 0\r\nWAITFORVSYNC = 1\r\nVOICECHAT = 0\r\n",
+               f);
+    std::fclose(f);
+  }
+}
+
 int main(int argc, char** argv) {
   std::string game_dir;
   if (argc > 1)
@@ -70,5 +100,6 @@ int main(int argc, char** argv) {
   // the first Metal device is made.
   if (const char* hud = std::getenv("FIFA12_HUD"); hud && *hud == '1')
     setenv("MTL_HUD_ENABLED", "1", 1);
+  WriteDefaultSettings();
   return recomp::RunProcess(MakeConfig(), game_dir + "/fifa.exe", game_dir);
 }

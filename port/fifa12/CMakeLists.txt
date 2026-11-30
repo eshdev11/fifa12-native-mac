@@ -23,7 +23,8 @@ if(TARGET fifa12_lifted)
   target_include_directories(fifa12 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/generated")
   target_link_libraries(fifa12 PRIVATE
     recomp_win32 recomp_d3d9 recomp_dsound recomp_dinput8 recomp_xinput
-    recomp_dbghelp recomp_gfx)
+    recomp_dbghelp recomp_gfx
+    recomp_d3d7)  # DirectDraw: FIFA asks it for the video memory
   set_target_properties(fifa12 PROPERTIES ENABLE_EXPORTS ON)  # names in fault backtraces
   if(RECOMP_LTO)
     target_link_options(fifa12 PRIVATE -flto=thin
