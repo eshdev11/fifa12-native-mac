@@ -43,7 +43,8 @@ bool GlslToSpirv(const std::string& glsl, ShaderStage stage, std::vector<uint32_
 }
 
 #if defined(__APPLE__)
-bool SpirvToMsl(const std::vector<uint32_t>& spirv, std::string* msl, std::string* log) {
+bool SpirvToMsl(const std::vector<uint32_t>& spirv, std::string* msl, std::string* log,
+                const std::vector<MetalBorderSampler>& borders) {
   try {
     spirv_cross::CompilerMSL c(spirv);
     spirv_cross::CompilerMSL::Options o = c.get_msl_options();
@@ -51,6 +52,35 @@ bool SpirvToMsl(const std::vector<uint32_t>& spirv, std::string* msl, std::strin
     o.enable_decoration_binding = true;
     o.enable_clip_distance_user_varying = false;
     c.set_msl_options(o);
+    using namespace spirv_cross;
+    auto address = [](uint32_t mode) {
+      switch (mode) {
+        case 2: case 5: return MSL_SAMPLER_ADDRESS_MIRRORED_REPEAT;
+        case 3: return MSL_SAMPLER_ADDRESS_CLAMP_TO_EDGE;
+        case 4: return MSL_SAMPLER_ADDRESS_CLAMP_TO_BORDER;
+        default: return MSL_SAMPLER_ADDRESS_REPEAT;
+      }
+    };
+    for (const auto& b : borders) {
+      MSLConstexprSampler sampler;
+      sampler.s_address = address(b.u);
+      sampler.t_address = address(b.v);
+      sampler.r_address = address(b.w);
+      sampler.min_filter = b.min_filter >= 2 ? MSL_SAMPLER_FILTER_LINEAR : MSL_SAMPLER_FILTER_NEAREST;
+      sampler.mag_filter = b.mag_filter >= 2 ? MSL_SAMPLER_FILTER_LINEAR : MSL_SAMPLER_FILTER_NEAREST;
+      sampler.mip_filter = b.mip_filter >= 2 ? MSL_SAMPLER_MIP_FILTER_LINEAR
+                           : b.mip_filter == 1 || b.min_lod ? MSL_SAMPLER_MIP_FILTER_NEAREST
+                                                            : MSL_SAMPLER_MIP_FILTER_NONE;
+      sampler.lod_clamp_enable = b.min_lod != 0;
+      sampler.lod_clamp_min = float(b.min_lod);
+      sampler.lod_clamp_max = b.mip_filter ? 1000.0f : float(b.min_lod);
+      sampler.anisotropy_enable = b.anisotropy > 1;
+      sampler.max_anisotropy = int(b.anisotropy);
+      sampler.border_color = b.color == 0xffffffff ? MSL_SAMPLER_BORDER_COLOR_OPAQUE_WHITE
+                             : b.color == 0xff000000 ? MSL_SAMPLER_BORDER_COLOR_OPAQUE_BLACK
+                                                     : MSL_SAMPLER_BORDER_COLOR_TRANSPARENT_BLACK;
+      c.remap_constexpr_sampler_by_binding(0, b.reg, sampler);
+    }
     *msl = c.compile();
   } catch (const std::exception& e) {
     *log = e.what();

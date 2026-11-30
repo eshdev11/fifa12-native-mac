@@ -1277,7 +1277,8 @@ void r_color0(inout vec4 c) {
     sh.float_regs = prog.float_regs;
     sh.sampler_type.fill(hlsl::ParamType::Void);
     for (const hlsl::Sampler& smp : prog.samplers) {
-      if (smp.reg >= 16) FatalF("gfx: shader sampler register %u", smp.reg);
+      if (smp.reg >= (prog.stage == hlsl::Stage::Vertex ? 4u : 16u))
+        FatalF("gfx: shader sampler register %u", smp.reg);
       sh.sampler_type[smp.reg] = smp.type;
       sh.samplers = std::max(sh.samplers, smp.reg + 1);
     }
@@ -1289,10 +1290,23 @@ void r_color0(inout vec4 c) {
       std::fprintf(stderr, "%s\n", glsl.c_str());
       FatalF("gfx: compiling a translated shader (source above): %s", log.c_str());
     }
+    sh.sh = CompileTranslatedShader(sh.stage, sh.samplers, spirv);
+#if defined(__APPLE__)
+    if (sh.samplers) sh.spirv = std::move(spirv);
+#endif
+    ShaderId id = next_id_++;
+    shaders_.emplace(id, std::move(sh));
+    return id;
+  }
+
+  SDL_GPUShader* CompileTranslatedShader(hlsl::Stage stage, uint32_t samplers,
+                                         const std::vector<uint32_t>& spirv,
+                                         [[maybe_unused]] const std::vector<MetalBorderSampler>& borders = {}) {
+    bool vertex = stage == hlsl::Stage::Vertex;
     SDL_GPUShaderCreateInfo si{};
 #if defined(__APPLE__)
-    std::string msl;
-    if (!SpirvToMsl(spirv, &msl, &log)) FatalF("gfx: SPIR-V to MSL: %s", log.c_str());
+    std::string msl, log;
+    if (!SpirvToMsl(spirv, &msl, &log, borders)) FatalF("gfx: SPIR-V to MSL: %s", log.c_str());
     si.code = reinterpret_cast<const Uint8*>(msl.c_str());
     si.code_size = msl.size();
     si.entrypoint = "main0";
@@ -1304,14 +1318,12 @@ void r_color0(inout vec4 c) {
     si.format = SDL_GPU_SHADERFORMAT_SPIRV;
 #endif
     si.stage = vertex ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT;
-    si.num_samplers = sh.samplers;
+    si.num_samplers = samplers;
     si.num_storage_buffers = vertex ? 1 : 0;
     si.num_uniform_buffers = 3;
-    sh.sh = SDL_CreateGPUShader(dev_, &si);
-    if (!sh.sh) FatalF("gfx: SDL_CreateGPUShader (translated): %s", SDL_GetError());
-    ShaderId id = next_id_++;
-    shaders_[id] = sh;
-    return id;
+    auto* result = SDL_CreateGPUShader(dev_, &si);
+    if (!result) FatalF("gfx: SDL_CreateGPUShader (translated): %s", SDL_GetError());
+    return result;
   }
 
   void DestroyShader(ShaderId id) override {
@@ -1328,6 +1340,9 @@ void r_color0(inout vec4 c) {
         ++p;
       }
     }
+#if defined(__APPLE__)
+    for (const auto& [state, variant] : it->second.border_variants) DestroyShader(variant);
+#endif
     SDL_ReleaseGPUShader(dev_, it->second.sh);
     shaders_.erase(it);
   }
@@ -1369,6 +1384,12 @@ void r_color0(inout vec4 c) {
     for (int i = 1; i < 4; i++) k.mask[i - 1] = i < pass_targets_ ? uint8_t(state.rs[189 + i] & 0xF) : 0;
     sc.key.vs = d.vs;
     sc.key.ps = d.ps;
+#if defined(__APPLE__)
+    if (d.sampler_states) {
+      sc.key.vs = BorderVariant(d.vs, d.sampler_states + 16);
+      sc.key.ps = BorderVariant(d.ps, d.sampler_states);
+    }
+#endif
     if (k.blend && state.rs[206]) {  // SEPARATEALPHABLENDENABLE
       sc.key.src_a = uint8_t(D3DBlendFactor(state.rs[207], pass_alpha_));
       sc.key.dst_a = uint8_t(D3DBlendFactor(state.rs[208], pass_alpha_));
@@ -2117,6 +2138,10 @@ void r_color0(inout vec4 c) {
     ShaderKey key{};
   };
   struct Shader {
+#if defined(__APPLE__)
+    std::vector<uint32_t> spirv;
+    std::map<std::vector<MetalBorderSampler>, ShaderId> border_variants;
+#endif
     SDL_GPUShader* sh = nullptr;
     hlsl::Stage stage = hlsl::Stage::Vertex;
     size_t inputs = 0;
@@ -3511,6 +3536,33 @@ void r_color0(inout vec4 c) {
     sc.uoff[slot] = uint32_t(off);
     sc.ulen[slot] = len;
   }
+
+#if defined(__APPLE__)
+  ShaderId BorderVariant(ShaderId id, const uint32_t (*states)[14]) {
+    Shader& shader = shaders_.at(id);
+    std::vector<MetalBorderSampler> borders;
+    for (uint32_t r = 0; r < shader.samplers; r++) {
+      const auto& ss = states[r];
+      if (shader.sampler_type[r] == hlsl::ParamType::Void ||
+          (ss[1] != 4 && ss[2] != 4 && ss[3] != 4)) continue;
+      // Metal exposes exactly these hardware border colors. Other colors
+      // retain the existing SDL sampler until custom borders are emulated.
+      if (ss[4] != 0 && ss[4] != 0xff000000 && ss[4] != 0xffffffff) continue;
+      uint32_t aniso = ss[5] == 3 || ss[6] == 3 ? std::clamp(ss[10], 1u, 16u) : 1;
+      borders.push_back({r, ss[1], ss[2], ss[3], ss[6], ss[5], ss[7], aniso, ss[9], ss[4]});
+    }
+    if (borders.empty()) return id;
+    auto it = shader.border_variants.find(borders);
+    if (it != shader.border_variants.end()) return it->second;
+
+    Shader variant;
+    variant.sh = CompileTranslatedShader(shader.stage, shader.samplers, shader.spirv, borders);
+    ShaderId variant_id = next_id_++;
+    shaders_.emplace(variant_id, std::move(variant));
+    shader.border_variants.emplace(std::move(borders), variant_id);
+    return variant_id;
+  }
+#endif
 
   SDL_GPUGraphicsPipeline* ShaderPipeline(const ShaderKey& k) {
     auto it = shader_pipelines_.find(k);
