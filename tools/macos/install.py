@@ -102,6 +102,16 @@ def install(source, dest, work, jobs, report):
         raise ValueError('This kit supports Apple Silicon running macOS 27.x.')
     if shutil.disk_usage(work).free < 15 * 1024**3:
         raise ValueError('Allow at least 15 GiB of free staging space on the destination volume.')
+    report.say('Checking build tools and installer helpers')
+    report.run(['/usr/bin/make', '--version'])
+    probe = work/'probe.cpp'
+    probe.write_text('#include <vector>\nint main() { return std::vector<int>{}.size(); }\n')
+    report.run(['/usr/bin/clang++', '-arch', 'arm64', '-std=c++20', '-flto=thin',
+                '-mmacosx-version-min=27.0', probe, '-o', work/'probe'])
+    report.run([KIT/'bin/7zz', 'i'])
+    lift = subprocess.run([KIT/'bin/recomp_lift'], capture_output=True)
+    if b'usage: recomp_lift' not in lift.stderr:
+        raise ValueError('The bundled translator failed its startup check.')
     app = work / 'FIFA 12.app'
     contents = app / 'Contents'
     game = contents / 'Resources/Game'
@@ -132,9 +142,9 @@ def install(source, dest, work, jobs, report):
     if not all((game / n).is_file() for n in ('msvcp90.dll', 'msvcr90.dll')):
         if not crt.is_file():
             raise ValueError('Missing x86 Visual C++ runtime. Select the full FIFA archive or its original installation folder.')
-        cab = KIT / 'bin/cabextract'
-        report.run([cab, '-F', 'vc_red.cab', '-d', work, crt])
-        report.run([cab, '-F', 'nosxs_msvc?90.dll', '-d', work, work/'vc_red.cab'])
+        report.run(['/usr/bin/tar', '-xf', crt, '-C', work, 'vc_red.cab'])
+        report.run([KIT/'bin/7zz', 'e', '-tCab', f'-o{work}', work/'vc_red.cab',
+                    'nosxs_msvcp90.dll', 'nosxs_msvcr90.dll'])
         for name in ('msvcp90.dll', 'msvcr90.dll'):
             (work / ('nosxs_' + name)).replace(game / name)
     for index in range(7):

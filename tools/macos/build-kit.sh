@@ -36,5 +36,13 @@ bottle() {
 }
 bottle dav1d b6d59d5f336a5f3b053e5e4de4aecd17c0d6c2a6e38e116fa5803241f7af1019
 bottle svt-av1 8e980b08d0073e24fcd7ce255745020719396cc96f6ce83dee146722e210a5e2
-bottle cabextract 9bf0dafabe848673f7b1501467f1fd99ae9cc11427c1056621e375031ae5dc5c
+seven="$compatible/7zip-26.06"
+mkdir -p "$seven"
+archive="$seven/mac.tar.xz"
+digest=b6f17920b4240940461dac8ef4009891881ac44d2a5ead625ede2ec8472185dd
+if ! echo "$digest  $archive" | shasum -a 256 -c - >/dev/null 2>&1; then
+  curl -fL --retry 2 https://github.com/ip7z/7zip/releases/download/26.06/7z2606-mac.tar.xz -o "$archive"
+fi
+echo "$digest  $archive" | shasum -a 256 -c -
+/usr/bin/tar -xf "$archive" -C "$seven"
 exec python3 tools/macos/package-cli.py "${1:?Pass a new output .zip filename}"

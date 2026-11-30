@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -41,7 +42,11 @@ def bundle(kit):
     compat = BUILD / 'compatible'
     replacements = {p.name: p for p in [compat/'dav1d/1.5.5/lib/libdav1d.7.dylib',
                                          compat/'svt-av1/4.3.0/lib/libSvtAv1Enc.4.dylib']}
-    cabextract = compat/'cabextract/1.12/bin/cabextract'
+    seven = compat/'7zip-26.06'
+    identity = os.environ.get('FIFA12_SIGN_IDENTITY')
+    profile = os.environ.get('FIFA12_NOTARY_PROFILE')
+    if bool(identity) != bool(profile):
+        raise ValueError('Set both FIFA12_SIGN_IDENTITY and FIFA12_NOTARY_PROFILE for distribution')
 
     def relocate(src, dest, library=False):
         nonlocal minimum
@@ -62,7 +67,8 @@ def bundle(kit):
             args += ['-delete_rpath', path]
         if args:
             subprocess.run(['install_name_tool', *args, dest], check=True, stdout=subprocess.DEVNULL)
-        subprocess.run(['codesign', '-fs', '-', dest], check=True, stdout=subprocess.DEVNULL)
+        sign_args = ['--options', 'runtime', '--timestamp'] if identity else []
+        subprocess.run(['codesign', '-fs', identity or '-', *sign_args, dest], check=True, stdout=subprocess.DEVNULL)
 
     def resolve(name, src, paths):
         if Path(name).name in replacements:
@@ -91,7 +97,7 @@ def bundle(kit):
         collect(resolve(name, BUILD / 'fifa12', []), Path(name).name)
         link.append(Path(name).name)
     relocate(BUILD / 'swarc/tools/lifter_x86/recomp_lift', kit / 'bin/recomp_lift')
-    relocate(cabextract, kit / 'bin/cabextract')
+    relocate(seven/'7zz', kit/'bin/7zz')
     if minimum > (27, 0):
         raise ValueError(f'A dependency requires {minimum}, above the macOS 27.0 deployment target')
     (kit / 'link.json').write_text(json.dumps(dict(libs=link, minimum='.'.join(map(str, minimum)))))
@@ -123,7 +129,8 @@ def bundle(kit):
     for project, license_name in [('sdl3', 'LICENSE.txt'), ('zydis', 'LICENSE'),
                                   ('coremath', 'LICENSE'), ('softfloat', 'COPYING.txt')]:
         copy(DEV / '_deps' / (project + '-src') / license_name, kit / 'notices' / project / license_name)
-    for src in [*sources.values(), cabextract]:
+    copy(seven/'License.txt', kit/'notices/7zip/License.txt')
+    for src in sources.values():
         if src.is_relative_to(compat):
             package, version = src.relative_to(compat).parts[:2]
             prefix = compat
@@ -149,5 +156,11 @@ if __name__ == '__main__':
         bundle(folder / 'kit')
         archive = Path(temp) / 'setup.zip'
         subprocess.run(['/usr/bin/ditto','-c','-k','--norsrc','--noextattr','--keepParent',folder,archive], check=True)
+        profile = os.environ.get('FIFA12_NOTARY_PROFILE')
+        if profile:
+            result = json.loads(output('xcrun', 'notarytool', 'submit', archive, '--keychain-profile',
+                                       profile, '--wait', '--output-format', 'json'))
+            if result.get('status') != 'Accepted':
+                raise ValueError(f'Installer notarization failed: {result}')
         archive.rename(dest)
     print(dest)
