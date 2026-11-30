@@ -17,4 +17,4 @@ If prompted, install Apple’s Command Line Tools and reopen the installer.
 
 ## Graphics settings
 
-Unzip [FIFA 12 Settings](https://github.com/eshdev11/fifa12-native-mac/releases/download/settings-1/FIFA-12-Settings.zip), open the app, and save your changes before launching the game.
+Unzip [FIFA 12 Settings](https://github.com/eshdev11/fifa12-native-mac/releases/download/setup-preview-1/FIFA-12-Settings.zip), open the app, and save your changes before launching the game.
