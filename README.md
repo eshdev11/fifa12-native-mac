@@ -8,7 +8,7 @@
 
 ## Install and play
 
-The installer is a test build pending Apple notarization. Gatekeeper may block it.
+[Download Setup and optional Settings from the current preview release](https://github.com/eshdev11/fifa12-native-mac/releases/tag/setup-preview-1). These builds are pending Apple notarization. Gatekeeper may block them.
 
 1. Download **FIFA 12.7z** from [Internet Archive](https://archive.org/details/fifa-12_202603). Keep it compressed.
 2. Download [FIFA 12 Setup (Preview)](https://github.com/eshdev11/fifa12-native-mac/releases/download/setup-preview-1/FIFA-12-Setup.zip), unzip it, and open **FIFA 12 Setup.app**.
