@@ -18,3 +18,13 @@ If prompted, install Apple’s Command Line Tools and reopen the installer.
 ## Graphics settings
 
 Unzip [FIFA 12 Settings](https://github.com/eshdev11/fifa12-native-mac/releases/download/setup-preview-1/FIFA-12-Settings.zip), open the app, and save your changes before launching the game.
+
+## Repository layout
+
+| Folder | Purpose |
+| --- | --- |
+| [port/fifa12](port/fifa12/) | FIFA-specific launcher, build files, and configuration for translating the PC game. |
+| [port/x86recomp](port/x86recomp/) | The recompiler and runtime that handle Windows graphics, audio, and input on the Mac. |
+| [patches](patches/) | A reference patch for FIFA-specific changes to x86recomp. |
+| [tools](tools/) | Developer scripts for inspecting the PC executable and tracking porting progress. |
+| [tools/macos](tools/macos/) | The Swift Setup and Settings apps, their icons, and the scripts that package them for release. |
