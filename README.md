@@ -6,12 +6,21 @@
 - **Apple’s Command Line Tools for Xcode** for the one-time build. If prompted, install them and reopen Setup. They provide Python 3, Make, and Clang.
 - The supported **FIFA 12.7z** archive and **15 GiB of free space** on the install drive after downloading.
 
+## Release files
+
+The [latest release](https://github.com/eshdev11/fifa12-native-mac/releases/latest) includes two Mac apps.
+
+| Download | What it does |
+| --- | --- |
+| [FIFA-12-Setup.zip](https://github.com/eshdev11/fifa12-native-mac/releases/latest/download/FIFA-12-Setup.zip) | Installs FIFA 12 using your separate game archive. Start here. |
+| [FIFA-12-Settings.zip](https://github.com/eshdev11/fifa12-native-mac/releases/latest/download/FIFA-12-Settings.zip) | Optional app for changing graphics settings after installation. |
+
+The **Source code** archives are for developers. Both apps are pending Apple notarization. Gatekeeper may block them.
+
 ## Install and play
 
-[Download Setup and optional Settings from the current preview release](https://github.com/eshdev11/fifa12-native-mac/releases/tag/setup-preview-1). These builds are pending Apple notarization. Gatekeeper may block them.
-
 1. Download **FIFA 12.7z** from [Internet Archive](https://archive.org/details/fifa-12_202603). Keep it compressed.
-2. Download [FIFA 12 Setup (Preview)](https://github.com/eshdev11/fifa12-native-mac/releases/download/setup-preview-1/FIFA-12-Setup.zip), unzip it, and open **FIFA 12 Setup.app**.
+2. Unzip **FIFA-12-Setup.zip** and open **FIFA 12 Setup.app**.
 3. Drop **FIFA 12.7z** into the setup window and click **Install**.
 4. When setup finishes, open **FIFA 12** from Applications.
 
@@ -19,7 +28,7 @@
 
 ## Graphics settings
 
-Unzip [FIFA 12 Settings](https://github.com/eshdev11/fifa12-native-mac/releases/download/setup-preview-1/FIFA-12-Settings.zip), open the app, and save your changes before launching the game.
+Quit FIFA 12, unzip **FIFA-12-Settings.zip**, and open **FIFA 12 Settings.app**. Choose your **resolution**, **rendering quality**, **anti-aliasing** (Off, 2× MSAA, or 4× MSAA), and **Wait for VSync**. Click **Save**, then launch FIFA 12 to use the new settings.
 
 ## Repository layout
 
