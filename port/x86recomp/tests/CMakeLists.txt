@@ -145,13 +145,16 @@ if(RECOMP_HOST)
   set_tests_properties(gfx_program PROPERTIES SKIP_RETURN_CODE 77
                        ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_GPU_DRIVER=vulkan")
 
-# gfx_ff_test: explicit fixed-function draws (DrawFf) against the
-# stateful ones on SDL_GPU; skipped without a Vulkan device.
+  # Compare explicit and stateful fixed-function draws on the host backend.
   add_executable(gfx_ff_test gfx_ff_test.cpp)
   target_link_libraries(gfx_ff_test PRIVATE recomp_gfx recomp_log)
   add_test(NAME gfx_ff COMMAND gfx_ff_test)
-  set_tests_properties(gfx_ff PROPERTIES SKIP_RETURN_CODE 77
-                       ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen;SDL_GPU_DRIVER=vulkan")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(gfx_ff_environment "SDL_VIDEO_DRIVER=cocoa;SDL_GPU_DRIVER=metal")
+  else()
+    set(gfx_ff_environment "SDL_VIDEO_DRIVER=offscreen;SDL_GPU_DRIVER=vulkan")
+  endif()
+  set_tests_properties(gfx_ff PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "${gfx_ff_environment}")
 endif()
 
 if(RECOMP_HOST AND APPLE)

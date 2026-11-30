@@ -32,3 +32,5 @@ Quit FIFA, unzip Settings, and open **FIFA 12 Settings.app**. Choose resolution,
 - [port/x86recomp](port/x86recomp/) — x86 translation, graphics, audio, and input
 - [tools/macos](tools/macos/) — Swift apps and packaging
 - [tools](tools/) — analysis scripts · [patches](patches/) — x86recomp reference changes
+
+Developer checks: a full translation and Setup packaging verify FIFA jump tables against the original executable. Unclassified sites are listed in `switch_review.txt` in the generated directory or release build directory.

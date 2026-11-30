@@ -14,6 +14,14 @@ cmake --build "$release" --target recomp_d3d9 recomp_dsound recomp_dinput8 recom
   recomp_d3d7 recomp_audio recomp_win32 recomp_x86 recomp_x87 recomp_pe recomp_base recomp_gfx recomp_hlsl \
   recomp_log recomp_lift check_fifa_switches CMakeFiles/fifa12.dir/src/main.cpp.o -j 8
 
+# Validate a fresh full translation with the release lifter before packaging.
+(
+  audit=$(mktemp -d)
+  trap 'rm -rf "$audit"' EXIT
+  bash port/fifa12/tools/lift.sh "$PWD/$release/swarc/tools/lifter_x86/recomp_lift" "$audit/generated"
+  cp "$audit/generated/switch_review.txt" "$release/switch_review.txt"
+)
+
 # recomp_add_lifted normally links this registration unit along with the
 # generated files. Keep both pieces of startup code in the kit's launcher object.
 /usr/bin/clang++ -arch arm64 -mmacosx-version-min=27.0 -std=gnu++20 -O2 -Iport/x86recomp/src \

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Translate the user's own FIFA 12 binaries to C++ (generated/).
 #
-#   tools/lift.sh [recomp_lift binary]
+#   tools/lift.sh [recomp_lift binary] [output directory]
 #
 # Inputs: ../../game/FIFA 12/Game (fifa.exe, msvcr90.dll, msvcp90.dll, dlc\*zf.dll)
 # and the Ghidra exports in ../../analysis/exports/<module>/.
@@ -45,6 +45,8 @@ for row in "${MODULES[@]}"; do
   fi
 done
 
-mkdir -p "$HERE/generated"
-time "$LIFT" "${args[@]}" --out "$HERE/generated"
-python3 -I "$HERE/tests/jump_tables.py" --gap-report "$HERE/jumptable_gaps.txt"
+generated="${2:-$HERE/generated}"
+mkdir -p "$generated"
+time "$LIFT" "${args[@]}" --out "$generated"
+python3 -I "$HERE/tests/jump_tables.py" --gap-report "$generated/../jumptable_gaps.txt"
+python3 -I "$HERE/tests/jump_tables.py" --audit "$generated"

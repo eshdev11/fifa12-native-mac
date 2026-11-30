@@ -36,6 +36,10 @@ if(TARGET recomp_lift AND EXISTS "${fifa_exe}")
   set(switch_check "${Python3_EXECUTABLE}" "${switch_test}" --lifter "$<TARGET_FILE:recomp_lift>"
                    --compiler "${CMAKE_CXX_COMPILER}")
   add_test(NAME fifa_jump_tables COMMAND ${switch_check})
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/table.cpp")
+    add_test(NAME fifa_switch_audit COMMAND "${Python3_EXECUTABLE}" "${switch_test}"
+             --audit "${CMAKE_CURRENT_SOURCE_DIR}/generated")
+  endif()
   add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jump_tables.passed"
     COMMAND ${switch_check}
     COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_CURRENT_BINARY_DIR}/jump_tables.passed"
