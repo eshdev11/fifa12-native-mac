@@ -12,6 +12,9 @@
 // declaration (no FVF) are not supported yet (fatal, named).
 
 #include <algorithm>
+#include <cstdlib>
+#include <string>
+#include <set>
 #include <cstring>
 #include <vector>
 
@@ -167,9 +170,70 @@ void DrawFixed(Device& d, gfx::ShaderDraw& sd, const char* what) {
 
 // Completes `sd` (primitive, counts, and any streams already given) from
 // the device's bindings and draws it.
+// <ID>_TRACE_KIT=<16 hex digits>: every distinct draw (shaders and the
+// states below) that samples the texture whose level 0 hashes so
+// (MaybeHashUpload) is logged once, with its pixel shader constants.
+static void TraceKitDraw(Device& d, Shader* vs, Shader* ps) {
+  // A comma-separated list of hashes.
+  static const std::vector<uint64_t> want = [] {
+    std::vector<uint64_t> v;
+    const char* e = Env("TRACE_KIT");
+    for (char* p = const_cast<char*>(e); p && *p;) {
+      v.push_back(std::strtoull(p, &p, 16));
+      while (*p == ',') p++;
+    }
+    return v;
+  }();
+  if (want.empty()) return;
+  // "kit" (any value matching no hash works too): FIFA 12's kits, a 512x512
+  // DXT1 texture bound together with its 256x512 A8R8G8B8 mask.
+  int stage = -1, mask = -1;
+  for (int i = 0; i < 16; i++) {
+    Texture* t = com::As<Texture>(d.textures[i]);
+    if (!t) continue;
+    if (std::find(want.begin(), want.end(), t->trace_hash) != want.end()) stage = i;
+    if (t->width == 512 && t->height == 512 && t->format == 0x31545844 && stage < 0) stage = i;
+    if (t->width == 256 && t->height == 512 && t->format == 21) mask = i;
+  }
+  if (mask < 0) return;
+  if (stage < 0) return;
+  auto fnv = [](const std::vector<uint32_t>& v) {
+    uint64_t h = 1469598103934665603ull;
+    for (uint32_t t : v)
+      for (int i = 0; i < 4; i++) h = (h ^ ((t >> (8 * i)) & 0xFF)) * 1099511628211ull;
+    return h;
+  };
+  const uint64_t vh = vs ? fnv(vs->tokens) : 0, ph = ps ? fnv(ps->tokens) : 0;
+  std::string sig = std::to_string(vh) + "/" + std::to_string(ph);
+  for (int i = 0; i < 16; i++)
+    if (d.textures[i])
+      for (int k : {1, 2, 5, 6, 7, 8, 9, 11}) sig += "," + std::to_string(d.ss[i][k]);
+  for (int r : {15, 19, 20, 27, 28, 168, 194, 206}) sig += ";" + std::to_string(d.rs[r]);
+  static std::set<std::string> seen;
+  if (seen.size() > 40 || !seen.insert(sig).second) return;
+  WarnF("kit draw: kit at s%d, vs %016llx ps %016llx\n", stage, (unsigned long long)vh,
+        (unsigned long long)ph);
+  for (int i = 0; i < 16; i++) {
+    Texture* t = com::As<Texture>(d.textures[i]);
+    if (!d.textures[i]) continue;
+    WarnF("  s%-2d %s %ux%u fmt %08X lv %u | addr %u/%u mag %u min %u mip %u lodbias %08X "
+          "maxmip %u srgb %u\n",
+          i, t ? (t->cube ? "cube" : t->volume ? "vol " : "2d  ") : "?   ", t ? t->width : 0,
+          t ? t->height : 0, t ? t->format : 0, t ? t->levels : 0, d.ss[i][1], d.ss[i][2],
+          d.ss[i][5], d.ss[i][6], d.ss[i][7], d.ss[i][8], d.ss[i][9], d.ss[i][11]);
+  }
+  WarnF("  rs: alphatest %u blend %u src %u dst %u fog %u colorwrite %X srgbwrite %u "
+        "sepalpha %u\n",
+        d.rs[15], d.rs[27], d.rs[19], d.rs[20], d.rs[28], d.rs[168], d.rs[194], d.rs[206]);
+  for (int i = 0; i < 32; i++)
+    WarnF("  c%-2d %10.4f %10.4f %10.4f %10.4f\n", i, d.ps_f[i][0], d.ps_f[i][1], d.ps_f[i][2],
+          d.ps_f[i][3]);
+}
+
 void Draw(Device& d, gfx::ShaderDraw& sd, const char* what) {
   Shader* vs = com::As<Shader>(d.vs);
   Shader* ps = com::As<Shader>(d.ps);
+  TraceKitDraw(d, vs, ps);
   if (!vs && !ps) {
     DrawFixed(d, sd, what);
     return;

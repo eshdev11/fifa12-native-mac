@@ -129,6 +129,22 @@ uint32_t GetDeviceOf(Ctx& c, uint32_t device) {
 // RECOMP_DUMP_TEX=<dir>: level 0 of every 2D texture of 256x256 or more,
 // as the game uploads it (its own bytes, any format), to
 // <dir>/tex_<n>_<w>x<h>_<format>.raw. For finding wrongly decoded textures.
+// <ID>_TRACE_KIT=<hash>: level 0's content hash, for d3d9_draw.cpp's trace
+// of the draws that sample one texture (found by its bytes).
+static void MaybeHashUpload(Texture& t, uint32_t level, Texture::Level& l) {
+  static const bool on = [] {
+    const char* e = Env("TRACE_KIT");
+    return e && *e;
+  }();
+  if (!on || level || t.cube || t.volume || !l.mem) return;
+  const uint8_t* p = static_cast<const uint8_t*>(GPtr(l.mem));
+  uint64_t h = 1469598103934665603ull;
+  for (uint32_t i = 0; i < l.size; i++) h = (h ^ p[i]) * 1099511628211ull;
+  t.trace_hash = h;
+  if (t.width == 512 && t.height == 512 && t.format == 0x31545844)
+    WarnF("kit hash: 512x512 DXT1 texture %016llx\n", (unsigned long long)h);
+}
+
 static void MaybeDumpUpload(Texture& t, uint32_t level, Texture::Level& l) {
   static const char* dir = std::getenv("RECOMP_DUMP_TEX");
   if (!dir || !*dir || t.cube || t.volume || t.width < 256 || t.height < 256 || !l.mem) return;
@@ -149,6 +165,7 @@ static void MaybeDumpUpload(Texture& t, uint32_t level, Texture::Level& l) {
 void UploadLevel(Texture& t, uint32_t face, uint32_t level, gfx::Rect r) {
   Texture::Level& l = t.At(face, level);
   MaybeDumpUpload(t, level, l);
+  MaybeHashUpload(t, level, l);
   uint32_t off;
   if (gfx::IsCompressed(t.fmt)) {
     r.left &= ~3;

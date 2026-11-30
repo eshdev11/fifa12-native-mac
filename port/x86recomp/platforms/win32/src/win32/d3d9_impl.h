@@ -106,6 +106,7 @@ struct Texture : com::Object {
   bool cube = false;  // IDirect3DCubeTexture9: six faces of levels each
   bool volume = false;  // IDirect3DVolumeTexture9: levels of depth slices
   uint32_t width = 0, height = 0, levels = 0, usage = 0, format = 0, pool = 0;
+  uint64_t trace_hash = 0;  // level 0's content (FNV-1a), only with <ID>_TRACE_KIT
   uint32_t depth = 1;  // volume: slices of the top level
   gfx::Format fmt = gfx::Format::Unknown;
   gfx::TextureId tex = 0;  // none for SYSTEMMEM/SCRATCH
