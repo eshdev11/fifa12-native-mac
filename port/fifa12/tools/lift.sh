@@ -47,3 +47,4 @@ done
 
 mkdir -p "$HERE/generated"
 time "$LIFT" "${args[@]}" --out "$HERE/generated"
+python3 -I "$HERE/tests/jump_tables.py" --gap-report "$HERE/jumptable_gaps.txt"

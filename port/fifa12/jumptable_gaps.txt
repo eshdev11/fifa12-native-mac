@@ -1,13 +1,8 @@
 # kind	jmp	function
-undecoded	4c4491	4c4450
-undecoded	b1e9d3	b1e490
-undecoded	ba3e6d	ba3e00
-undecoded	feb24f	fea800
 undecoded	1401dadc	1401cce2
 undecoded	14051be1	14051912
 undecoded	14051e1f	14051912
 undecoded	1405e10f	1405dd80
 undecoded	7856d12d	7856cede
 undecoded	78571e91	78571be5
-single	7bef92	7bef50
 single	1302e458	1302e350

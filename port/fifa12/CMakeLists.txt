@@ -28,11 +28,32 @@ endif()
 enable_testing()
 add_subdirectory("${SWARC_DIR}" swarc)
 
+# The regression oracle is the developer's own PC executable.
+set(fifa_exe "${CMAKE_CURRENT_SOURCE_DIR}/../../game/FIFA 12/Game/fifa.exe")
+if(TARGET recomp_lift AND EXISTS "${fifa_exe}")
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  set(switch_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/jump_tables.py")
+  set(switch_check "${Python3_EXECUTABLE}" "${switch_test}" --lifter "$<TARGET_FILE:recomp_lift>"
+                   --compiler "${CMAKE_CXX_COMPILER}")
+  add_test(NAME fifa_jump_tables COMMAND ${switch_check})
+  add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jump_tables.passed"
+    COMMAND ${switch_check}
+    COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_CURRENT_BINARY_DIR}/jump_tables.passed"
+    DEPENDS recomp_lift "${switch_test}" "${fifa_exe}" manifest/fifa.manifest
+            symbols/fifa/functions.tsv symbols/fifa/jumptables.tsv symbols/fifa/exports.tsv
+            "${SWARC_DIR}/src/x86/lifted.h" "${SWARC_DIR}/src/x86/ctx.h"
+    VERBATIM)
+  add_custom_target(check_fifa_switches DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/jump_tables.passed")
+endif()
+
 # generated/ is filled by tools/lift.sh from the user's own game files.
 recomp_add_lifted(fifa12_lifted "${CMAKE_CURRENT_SOURCE_DIR}/generated")
 
 if(TARGET fifa12_lifted)
   add_executable(fifa12 src/main.cpp $<TARGET_OBJECTS:fifa12_lifted>)
+  if(TARGET check_fifa_switches)
+    add_dependencies(fifa12 check_fifa_switches)
+  endif()
   target_include_directories(fifa12 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/generated")
   target_link_libraries(fifa12 PRIVATE
     recomp_win32 recomp_d3d9 recomp_dsound recomp_dinput8 recomp_xinput

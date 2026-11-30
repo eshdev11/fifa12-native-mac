@@ -12,7 +12,7 @@ cmake -S port/fifa12 -B "$release" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DFETCHCONTENT_SOURCE_DIR_COREMATH="$deps/coremath-src" -DFETCHCONTENT_SOURCE_DIR_SOFTFLOAT="$deps/softfloat-src"
 cmake --build "$release" --target recomp_d3d9 recomp_dsound recomp_dinput8 recomp_xinput recomp_dbghelp \
   recomp_d3d7 recomp_audio recomp_win32 recomp_x86 recomp_x87 recomp_pe recomp_base recomp_gfx recomp_hlsl \
-  recomp_log recomp_lift CMakeFiles/fifa12.dir/src/main.cpp.o -j 8
+  recomp_log recomp_lift check_fifa_switches CMakeFiles/fifa12.dir/src/main.cpp.o -j 8
 
 # recomp_add_lifted normally links this registration unit along with the
 # generated files. Keep both pieces of startup code in the kit's launcher object.
