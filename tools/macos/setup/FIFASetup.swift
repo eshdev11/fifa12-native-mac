@@ -109,7 +109,7 @@ final class Setup: NSObject, NSApplicationDelegate {
         let apps = fm.isWritableFile(atPath: "/Applications") ? URL(fileURLWithPath: "/Applications")
             : fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
         let destination = apps.appendingPathComponent("FIFA 12.app")
-        var arguments = [resources.appendingPathComponent("start.sh").path, selection.path]
+        var arguments = [resources.appendingPathComponent("start.sh").path, selection.path, "--gui"]
         if fm.fileExists(atPath: destination.path) {
             let alert = NSAlert()
             alert.messageText = "Replace the installed FIFA 12 app?"
@@ -122,7 +122,8 @@ final class Setup: NSObject, NSApplicationDelegate {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = arguments
-        process.standardInput = FileHandle.nullDevice
+        let replies = Pipe()
+        process.standardInput = replies
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -141,6 +142,16 @@ final class Setup: NSObject, NSApplicationDelegate {
         Task {
             do {
                 for try await line in pipe.fileHandleForReading.bytes.lines {
+                    if line == "FIFA12_SETUP_WAIT_FOR_QUIT" {
+                        let alert = NSAlert()
+                        alert.messageText = "FIFA 12 is open"
+                        alert.informativeText = "Save your game and quit FIFA 12, then click Retry to continue."
+                        alert.addButton(withTitle: "Retry")
+                        alert.addButton(withTitle: "Cancel")
+                        let reply = alert.runModal() == .alertFirstButtonReturn ? "retry" : "cancel"
+                        try replies.fileHandleForWriting.write(contentsOf: Data((reply + "\n").utf8))
+                        continue
+                    }
                     details.textStorage?.append(NSAttributedString(string: line + "\n"))
                     details.scrollToEndOfDocument(nil)
                 }

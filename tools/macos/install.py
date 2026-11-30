@@ -94,7 +94,27 @@ def copied_size(folder):
     return sum(f.stat().st_size for f in folder.rglob('*') if f.is_file()) / 1e9
 
 
-def install(source, dest, work, jobs, report):
+def wait_for_game_to_quit(dest, report, gui):
+    binary = (dest / 'Contents/MacOS/fifa12').resolve()
+    libproc = ctypes.CDLL('/usr/lib/libproc.dylib')
+    path = ctypes.create_string_buffer(4096)  # PROC_PIDPATHINFO_MAXSIZE
+    while binary.exists():
+        pids = subprocess.check_output(['/bin/ps', '-A', '-o', 'pid=']).split()
+        if not any(libproc.proc_pidpath(int(pid), path, len(path)) > 0
+                   and os.path.realpath(os.fsdecode(path.value)) == str(binary)
+                   for pid in pids):
+            return
+        report.say('Save your game and quit FIFA 12 to continue.')
+        if gui:
+            print('FIFA12_SETUP_WAIT_FOR_QUIT', flush=True)
+        else:
+            print('Press Return to retry, or type cancel to stop.', flush=True)
+        reply = sys.stdin.readline()
+        if not reply or reply.strip().lower() not in ('', 'retry'):
+            raise KeyboardInterrupt
+
+
+def install(source, dest, work, jobs, report, gui):
     info = json.loads((KIT / 'link.json').read_text())
     minimum = tuple(map(int, info['minimum'].split('.')))
     version = tuple(map(int, platform.mac_ver()[0].split('.')))
@@ -201,6 +221,7 @@ def install(source, dest, work, jobs, report):
     report.run(['/usr/bin/codesign','--force','--sign','-',app])
     report.run(['/usr/bin/codesign','--verify','--deep','--strict',app])
     if dest.exists():
+        wait_for_game_to_quit(dest, report, gui)
         # Atomically exchange on the same volume. The old bundle is now in staging.
         swap = ctypes.CDLL(None, use_errno=True).renamex_np
         if swap(os.fsencode(app), os.fsencode(dest), 2):
@@ -214,6 +235,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', nargs='?', help='FIFA 12.7z or extracted game folder')
     parser.add_argument('--applications', type=Path, help='Destination directory')
+    parser.add_argument('--gui', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--replace', action='store_true', help='Replace an existing installation of this port')
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 1, 8))
     args = parser.parse_args()
@@ -247,11 +269,12 @@ def main():
                     with (dest/'Contents/Info.plist').open('rb') as plist:
                         if plistlib.load(plist).get('CFBundleIdentifier') != IDENTIFIER:
                             raise ValueError('The existing app is a different application.')
+                    wait_for_game_to_quit(dest, report, args.gui)
                 with tempfile.TemporaryDirectory(prefix='.fifa12-setup-', dir=apps) as staging:
-                    install(source, dest, Path(staging), args.jobs, report)
+                    install(source, dest, Path(staging), args.jobs, report, args.gui)
             finally:
                 os.close(fd)
-        except (OSError, ValueError, KeyboardInterrupt, EOFError, plistlib.InvalidFileException) as err:
+        except (OSError, subprocess.CalledProcessError, ValueError, KeyboardInterrupt, EOFError, plistlib.InvalidFileException) as err:
             reason = 'Cancelled by user' if isinstance(err, KeyboardInterrupt) else str(err) or type(err).__name__
             report.say(f'Installation stopped: {reason}  Log: {log.name}')
             return 1
