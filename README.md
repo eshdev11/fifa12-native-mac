@@ -7,10 +7,14 @@ Play the PC version of FIFA 12 offline on an Apple Silicon Mac running **macOS 2
 Have at least **15 GiB of free space** on the destination drive after downloading both files.
 
 1. **Download the game archive.** On the [FIFA 12 Internet Archive page](https://archive.org/details/fifa-12_202603), choose **FIFA 12.7z** under the download options. Leave the file compressed.
-2. **Download and unzip the Mac installer.** Double-click the [FIFA 12 Setup for macOS 27 ZIP](https://github.com/eshdev11/fifa12-native-mac/releases/download/macos27-cli-3/FIFA.12.Setup.for.macOS.27.-.Offline.zip) in Finder after downloading it.
+2. **Download and unzip the Mac installer.** Double-click the [FIFA 12 Setup for macOS 27 ZIP](https://github.com/eshdev11/fifa12-native-mac/releases/download/macos27-cli-3/FIFA-12-Setup.zip) in Finder after downloading it.
 3. **Open the installer.** In the extracted setup folder, double-click **Install FIFA 12.command**. Terminal opens. If macOS prompts you to install Apple’s Command Line Tools, finish that installation and then open the command again.
 4. **Drop the game archive into Terminal.** When the installer asks for the game, drag **FIFA 12.7z** from Finder into the Terminal window and press **Return**. Keep the window open while it checks the archive, extracts the game, and builds the app. Progress appears in Terminal.
 5. **Launch FIFA 12.** When Terminal prints `Installed` followed by a path, open **FIFA 12.app** at that location in Finder. Setup normally uses the Mac’s **Applications** folder. If your account cannot write there, it uses **Applications** inside your home folder.
+
+## Graphics settings
+
+Download and unzip [FIFA 12 Settings](https://github.com/eshdev11/fifa12-native-mac/releases/download/macos27-cli-3/FIFA-12-Settings.zip). With FIFA closed, open **FIFA 12 Settings.app**, choose your resolution, quality, anti-aliasing, and VSync, then click **Save**. Your settings apply the next time you launch FIFA.
 
 ## If setup stops
 
