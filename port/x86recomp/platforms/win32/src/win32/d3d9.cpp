@@ -534,14 +534,8 @@ HLE_NAMED("d3d9.dll", "IDirect3D9::CheckDeviceFormat", D3D9_CheckDeviceFormat, 7
 HLE_NAMED("d3d9.dll", "IDirect3D9::CheckDeviceMultiSampleType", D3D9_CheckDeviceMultiSampleType, 7) {
   uint32_t fmt = Arg(c, 3), type = Arg(c, 5), quality = Arg(c, 6);
   const bool target = IsRenderTargetFormat(fmt) || IsDepthFormat(FormatFromD3D(fmt));
-  // Offered only with <ID>_MSAA=1: games that resolve multisampled depth
-  // with StretchRect (FIFA 12) need a depth resolve, which SDL_GPU has not;
-  // without the offer they render single-sampled as before.
-  static const bool msaa = [] {
-    const char* e = Env("MSAA");
-    return e && *e == '1';
-  }();
-  if (type == 0 || (msaa && target && (type == 2 || type == 4))) {
+  // Report the supported modes; FIFA selects one from fifasetup.ini.
+  if (type == 0 || (target && (type == 2 || type == 4))) {
     if (quality) Wr32(quality, 1);
     return D3D_OK;
   }
