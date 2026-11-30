@@ -7,8 +7,8 @@ Play offline on macOS 27.x. Allow 15 GiB of free space after downloading.
 The installer download is paused pending Apple signing and notarization.
 
 1. Download **FIFA 12.7z** from [Internet Archive](https://archive.org/details/fifa-12_202603). Keep it compressed.
-2. Unzip **FIFA 12 Setup** and open **Install FIFA 12.command**.
-3. Drag **FIFA 12.7z** into Terminal and press **Return**.
+2. Unzip and open **FIFA 12 Setup.app**.
+3. Drop **FIFA 12.7z** into the setup window and click **Install**.
 4. When setup finishes, open **FIFA 12** from Applications.
 
 If prompted, install Apple’s Command Line Tools and reopen the installer.

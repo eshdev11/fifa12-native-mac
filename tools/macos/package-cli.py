@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -118,8 +119,8 @@ def bundle(kit):
             path, = (GAME / 'dlc').rglob(name + '.dll')
         modules.append(dict(name=name, path=str(path.relative_to(GAME)), sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
     (kit / 'modules.json').write_text(json.dumps(modules, indent=2))
-    for file in ['install.py', 'Install FIFA 12.command', 'Read Me.txt']:
-        copy(SCRIPTS / file, kit.parent / file)
+    copy(SCRIPTS/'install.py', kit.parent/'install.py')
+    copy(SCRIPTS/'Install FIFA 12.command', kit.parent/'start.sh')
     shutil.copytree(SCRIPTS / 'notices', kit / 'notices')
     copy(DEV / '_deps/zydis-src/dependencies/zycore/LICENSE', kit / 'notices/zycore/LICENSE')
     spirv_cross = Path(shutil.which('spirv-cross')).resolve().parents[1]
@@ -152,8 +153,21 @@ if __name__ == '__main__':
         parser.error('Choose a new .zip filename')
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
-        folder = Path(temp) / 'FIFA 12 Setup'
-        bundle(folder / 'kit')
+        folder = Path(temp) / 'FIFA 12 Setup.app'
+        contents = folder/'Contents'
+        bundle(contents/'Resources/kit')
+        executable = contents/'MacOS/FIFA12Setup'
+        executable.parent.mkdir()
+        subprocess.run(['xcrun', 'swiftc', '-O', '-parse-as-library', '-target', 'arm64-apple-macosx27.0',
+                        SCRIPTS/'setup/FIFASetup.swift', '-o', executable], check=True)
+        with (contents/'Info.plist').open('wb') as plist:
+            plistlib.dump(dict(CFBundleIdentifier='local.fifa12.setup', CFBundleName='FIFA 12 Setup',
+                               CFBundleExecutable='FIFA12Setup', CFBundleVersion='1',
+                               CFBundlePackageType='APPL', LSMinimumSystemVersion='27.0'), plist)
+        identity = os.environ.get('FIFA12_SIGN_IDENTITY')
+        flags = ['--options', 'runtime', '--timestamp'] if identity else []
+        subprocess.run(['codesign', '--force', '--sign', identity or '-', *flags, folder], check=True)
+        subprocess.run(['codesign', '--verify', '--deep', '--strict', folder], check=True)
         archive = Path(temp) / 'setup.zip'
         subprocess.run(['/usr/bin/ditto','-c','-k','--norsrc','--noextattr','--keepParent',folder,archive], check=True)
         profile = os.environ.get('FIFA12_NOTARY_PROFILE')
