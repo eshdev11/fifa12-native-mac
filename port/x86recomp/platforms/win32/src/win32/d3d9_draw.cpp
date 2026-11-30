@@ -18,6 +18,7 @@
 #include "runtime/log.h"
 #include "win32/d3d9_impl.h"
 #include "win32/hle.h"
+#include "win32/kernel32_state.h"
 
 namespace recomp::d3d9 {
 
@@ -355,6 +356,49 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::StretchRect", D3DDev9_StretchRect, 6) {
   // D3DTEXF_LINEAR (2) filters; NONE and POINT take the nearest texel.
   d->gfx->StretchRect(s, SurfaceRect(src, Arg(c, 2)), t, SurfaceRect(dst, Arg(c, 4)),
                       Arg(c, 5) >= 2);
+  return D3D_OK;
+}
+
+// (pRenderTarget, pDestSurface): a render target's pixels into system
+// memory (an offscreen plain surface, or a level of a SYSTEMMEM texture),
+// as the GPU holds them: B8G8R8A8 for the 32-bit formats and the float
+// formats as they are, which are D3D9's layouts too. FIFA 12 uses it at its
+// higher rendering qualities.
+HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetRenderTargetData", D3DDev9_GetRenderTargetData, 3) {
+  Device* d = Dev(c);
+  auto* src = com::As<Surface>(Arg(c, 1));
+  auto* dst = com::As<Surface>(Arg(c, 2));
+  if (!src || !dst) return D3DERR_INVALIDCALL;
+  gfx::TextureId tex = 0;
+  int level = 0;
+  if (src->kind == Surface::Kind::RenderTarget) {
+    tex = src->tex;
+  } else if (src->kind == Surface::Kind::TextureLevel && !src->texture->cube) {
+    tex = src->texture->tex;
+    level = src->level;
+  }
+  uint32_t mem = 0, pitch = 0;
+  if (dst->kind == Surface::Kind::Offscreen) {
+    mem = dst->mem;
+    pitch = dst->pitch;
+  } else if (dst->kind == Surface::Kind::TextureLevel && !dst->texture->cube) {
+    Texture::Level& l = dst->texture->At(0, uint32_t(dst->level));
+    if (!l.mem) l.mem = HeapAllocProcess(l.size, true);
+    mem = l.mem;
+    pitch = l.pitch;
+  }
+  if (!tex || !mem || src->desc.Width != dst->desc.Width ||
+      src->desc.Height != dst->desc.Height || src->desc.Format != dst->desc.Format) {
+    static int warned = 0;
+    if (warned++ < 4)
+      WarnF("d3d9: GetRenderTargetData kinds %d -> %d, %ux%u fmt %u -> %ux%u fmt %u: not supported\n",
+            int(src->kind), int(dst->kind), src->desc.Width, src->desc.Height,
+            src->desc.Format, dst->desc.Width, dst->desc.Height, dst->desc.Format);
+    return D3DERR_INVALIDCALL;
+  }
+  d->gfx->ReadImage(tex, level, 0,
+                    gfx::Rect{0, 0, int32_t(src->desc.Width), int32_t(src->desc.Height)},
+                    GPtr(mem), pitch);
   return D3D_OK;
 }
 
