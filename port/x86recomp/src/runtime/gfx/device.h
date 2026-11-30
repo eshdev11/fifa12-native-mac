@@ -401,6 +401,11 @@ class Device {
   virtual DepthId CreateDepthMs(int w, int h, Format fmt, int samples) {
     return samples > 1 ? 0 : CreateDepth(w, h, fmt);
   }
+  // Copies depth target `src` into `dst` (same size, format and sample
+  // count); false where the backend cannot (then nothing is copied).
+  virtual bool CopyDepth(DepthId src, DepthId dst) { (void)src; (void)dst; return false; }
+  // The sample count of a depth target (1 if unknown).
+  virtual int DepthSamples(DepthId id) { (void)id; return 1; }
   // Whether colour (or depth) targets of `fmt` can have `samples` samples.
   virtual bool SupportsSamples(Format fmt, int samples) { (void)fmt; return samples <= 1; }
   virtual void DestroyDepth(DepthId d) = 0;

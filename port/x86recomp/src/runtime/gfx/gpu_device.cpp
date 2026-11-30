@@ -694,6 +694,31 @@ class GpuDevice final : public Device {
   DepthId CreateDepthMs(int w, int h, Format fmt, int samples) override {
     return NewDepth(w, h, 0, fmt, samples);
   }
+  bool CopyDepth(DepthId src, DepthId dst) override {
+    std::lock_guard<std::recursive_mutex> l(mu_);
+    auto a = depths_.find(src), b = depths_.find(dst);
+    if (a == depths_.end() || b == depths_.end() || a == b) return false;
+    const Depth& s = a->second;
+    const Depth& d = b->second;
+    if (s.w != d.w || s.h != d.h || s.gpu_format != d.gpu_format || s.samples != d.samples ||
+        s.samples > 1)
+      return false;
+    Flush();  // the draws that wrote it first
+    SDL_GPUCommandBuffer* cmd = Begin();
+    SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureLocation from{}, to{};
+    from.texture = s.tex;
+    to.texture = d.tex;
+    SDL_CopyGPUTextureToTexture(cp, &from, &to, Uint32(s.w), Uint32(s.h), 1, false);
+    SDL_EndGPUCopyPass(cp);
+    Submit(cmd);
+    return true;
+  }
+  int DepthSamples(DepthId id) override {
+    std::lock_guard<std::recursive_mutex> l(mu_);
+    auto it = depths_.find(id);
+    return it == depths_.end() ? 1 : it->second.samples;
+  }
   bool SupportsSamples(Format fmt, int samples) override {
     if (samples <= 1) return true;
     SDL_GPUTextureFormat f;
