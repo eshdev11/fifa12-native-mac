@@ -455,7 +455,8 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetRenderTargetData", D3DDev9_GetRender
   Device* d = Dev(c);
   auto* src = com::As<Surface>(Arg(c, 1));
   auto* dst = com::As<Surface>(Arg(c, 2));
-  if (!src || !dst) return D3DERR_INVALIDCALL;
+  // Direct readback requires a single-sample source; the caller resolves it with StretchRect.
+  if (!src || !dst || src->desc.MultiSampleType != 0) return D3DERR_INVALIDCALL;
   gfx::TextureId tex = 0;
   int level = 0;
   if (src->kind == Surface::Kind::RenderTarget) {
