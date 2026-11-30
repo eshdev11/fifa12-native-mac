@@ -666,10 +666,27 @@ HLE("kernel32.dll", ExitThread, 1) {
   throw GuestThreadExit{uint32_t(Arg(c, 0))};
 }
 
-// Thread priorities are not applied: host threads keep the default
-// scheduling, and every guest thread reports THREAD_PRIORITY_NORMAL.
-HLE("kernel32.dll", GetThreadPriority, 1) { return 0; }
-HLE("kernel32.dll", SetThreadPriority, 2) { return 1; }
+// Thread priorities become host QoS classes (ApplyGuestThreadQos): stored
+// on the thread, applied by it at its start, at once when it sets its own,
+// and at its next Sleep otherwise (macOS sets a class only from the thread).
+namespace {
+Thread* ThreadOfHandle(uint32_t h) {
+  auto o = std::dynamic_pointer_cast<ThreadObject>(h == 0xFFFFFFFE ? PseudoHandle(h) : GetHandle(h));
+  return o ? o->thread : nullptr;
+}
+}  // namespace
+
+HLE("kernel32.dll", GetThreadPriority, 1) {
+  Thread* t = ThreadOfHandle(uint32_t(Arg(c, 0)));
+  return t ? uint32_t(GuestThreadPriority(t)) : 0;
+}
+HLE("kernel32.dll", SetThreadPriority, 2) {
+  Thread* t = ThreadOfHandle(uint32_t(Arg(c, 0)));
+  if (!t) return 1;
+  SetGuestThreadPriority(t, int32_t(uint32_t(Arg(c, 1))));
+  if (t == CurrentThread()) ApplyGuestThreadQos(t);
+  return 1;
+}
 HLE("kernel32.dll", GetPriorityClass, 1) { return 0x20; }  // NORMAL
 HLE("kernel32.dll", SetPriorityClass, 2) { return 1; }
 

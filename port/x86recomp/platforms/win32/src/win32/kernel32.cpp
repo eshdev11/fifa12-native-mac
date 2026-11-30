@@ -1079,6 +1079,7 @@ HLE("kernel32.dll", InterlockedExchangeAdd, 2) {
 // is not modelled yet, so there are none to run.
 HLE("kernel32.dll", SleepEx, 2) {
   GuestSyncPoint sync;
+  ApplyGuestThreadQos(CurrentThread());
   std::this_thread::sleep_for(std::chrono::milliseconds(Arg(c, 0)));
   return 0;
 }
@@ -1088,6 +1089,14 @@ HLE("kernel32.dll", QueueUserAPC, 3) {
   return 0;
 }
 HLE("kernel32.dll", SetThreadIdealProcessor, 2) { return 0; }  // the previous one
+
+// No other programs (fifa.exe: web links, the EA updater): fails as for a
+// missing file, which callers report and carry on from.
+HLE("kernel32.dll", CreateProcessW, 10) {
+  WarnF("CreateProcessW: not supported (no other programs run)\n");
+  SetLastError(2);  // ERROR_FILE_NOT_FOUND
+  return 0;
+}
 
 // Pointer obfuscation: identity (the CRT only needs Decode(Encode(p)) == p).
 HLE("kernel32.dll", EncodePointer, 1) { return uint32_t(Arg(c, 0)); }
@@ -1214,6 +1223,7 @@ HLE("winmm.dll", midiInClose, 1) { return 5; }
 // with Sleep in the loop.
 HLE("kernel32.dll", Sleep, 1) {
   GuestSyncPoint sync;
+  ApplyGuestThreadQos(CurrentThread());
   std::this_thread::sleep_for(std::chrono::milliseconds(Arg(c, 0)));
   return 0;
 }

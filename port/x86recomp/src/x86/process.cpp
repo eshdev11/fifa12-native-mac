@@ -1,3 +1,4 @@
+#include <unordered_map>
 // Process and thread bring-up: the arena, guest threads' stacks and Ctx,
 // and the host threads that run guest code. The platform does the rest
 // through Process's hooks.
@@ -297,8 +298,60 @@ struct ThreadStart {
   uint64_t param;
 };
 
+// Game thread priorities to macOS QoS classes (after the GTA IV port's
+// threads.cpp and Awis13/x86recomp liberty's platform.cpp). Apple silicon
+// has no affinity, only these classes; a game's Windows priorities say
+// little on a Mac, so no game thread goes below user-initiated (utility
+// and background ones may be kept on the efficiency cores): above normal
+// and up user-interactive, normal user-interactive a step down (as GTA IV
+// runs its job workers), below normal user-initiated.
+namespace {
+struct QosWant {
+  int priority = 0;
+  bool dirty = true;
+};
+std::mutex g_qos_mu;
+std::unordered_map<const Thread*, QosWant> g_qos;
+}  // namespace
+
+void SetGuestThreadPriority(const Thread* t, int priority) {
+  std::lock_guard<std::mutex> l(g_qos_mu);
+  QosWant& w = g_qos[t];
+  w.priority = priority;
+  w.dirty = true;
+}
+
+int GuestThreadPriority(const Thread* t) {
+  std::lock_guard<std::mutex> l(g_qos_mu);
+  auto it = g_qos.find(t);
+  return it == g_qos.end() ? 0 : it->second.priority;
+}
+
+void ApplyGuestThreadQos(const Thread* t) {
+#if defined(__APPLE__)
+  if (!t) return;
+  int p;
+  {
+    std::lock_guard<std::mutex> l(g_qos_mu);
+    QosWant& w = g_qos[t];
+    if (!w.dirty) return;
+    w.dirty = false;
+    p = w.priority;
+  }
+  if (p >= 1)
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+  else if (p == 0)
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, -5);
+  else
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#else
+  (void)t;
+#endif
+}
+
 static void* GuestThreadMain(void* arg) {
   std::unique_ptr<ThreadStart> s(static_cast<ThreadStart*>(arg));
+  ApplyGuestThreadQos(s->t);
   RunGuestThread(s->t, [&](Ctx& c) { return CallGuest(c, s->entry, {s->param}); });
   return nullptr;
 }

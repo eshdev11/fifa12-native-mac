@@ -65,5 +65,10 @@ int main(int argc, char** argv) {
   // for a while; FIFA 12 loads for seconds between frames, and the dump's
   // stack walk faults on macOS. Off unless asked for.
   setenv("FIFA12_WATCHDOG_SECS", "0", 0);
+  // FIFA12_HUD=1: macOS's Metal performance HUD (fps, frame and GPU time,
+  // memory) over the game, as the GTA IV port's launcher offers. Set before
+  // the first Metal device is made.
+  if (const char* hud = std::getenv("FIFA12_HUD"); hud && *hud == '1')
+    setenv("MTL_HUD_ENABLED", "1", 1);
   return recomp::RunProcess(MakeConfig(), game_dir + "/fifa.exe", game_dir);
 }

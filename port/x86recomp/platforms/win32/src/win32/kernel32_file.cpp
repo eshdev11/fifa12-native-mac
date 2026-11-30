@@ -853,6 +853,18 @@ HLE("kernel32.dll", GetCurrentDirectoryW, 2) {
   return CopyOutW(Arg(c, 1), Arg(c, 0), GuestCurrentDir());
 }
 
+// SetCurrentDirectory (msvcr90's _chdir): relative guest paths resolve
+// against it from then on.
+static uint32_t SetGuestCwd(const std::string& path) {
+  std::string full = AbsGuest(path);
+  while (full.size() > 3 && (full.back() == '\\' || full.back() == '/')) full.pop_back();
+  std::lock_guard<std::mutex> l(g_cwd_mu);
+  g_cwd = full;
+  return 1;
+}
+HLE("kernel32.dll", SetCurrentDirectoryA, 1) { return SetGuestCwd(GStr(Arg(c, 0))); }
+HLE("kernel32.dll", SetCurrentDirectoryW, 1) { return SetGuestCwd(WidePath(Arg(c, 0))); }
+
 HLE("kernel32.dll", GetFullPathNameW, 4) {
   std::string full = AbsGuest(WidePath(Arg(c, 0)));
   uint32_t size = Arg(c, 1), buf = Arg(c, 2), filepart = Arg(c, 3);

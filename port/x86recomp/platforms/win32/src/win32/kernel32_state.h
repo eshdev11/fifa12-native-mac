@@ -21,6 +21,12 @@ std::string GuestExePath();
 
 void InitKernel32State();
 
+// Game thread priority -> host QoS class (x86/process.cpp): stored per
+// thread, applied by the thread itself (start, own SetThreadPriority, Sleep).
+void SetGuestThreadPriority(const Thread* t, int priority);
+int GuestThreadPriority(const Thread* t);
+void ApplyGuestThreadQos(const Thread* t);
+
 namespace hle {
 // EnterCriticalSection / LeaveCriticalSection on a guest CRITICAL_SECTION
 // (for the condition variables that release and retake one).

@@ -156,6 +156,39 @@ HLE("psapi.dll", GetProcessImageFileNameA, 3) {
 
 // winmm: driver messages to wave devices are not supported.
 HLE("winmm.dll", waveOutMessage, 4) { return 8; }  // MMSYSERR_NOTSUPPORTED
+
+// The waveIn/waveOut device APIs (fifa.exe: microphone for voice, and a
+// fallback output path): no devices, so callers see none and stay on
+// DirectSound. Found by tools/hle_missing.py before any game mode hit them.
+namespace {
+constexpr uint32_t kMmBadDeviceId = 2, kMmNoDriver = 6, kMmInvalHandle = 5;
+}
+HLE("winmm.dll", waveInGetNumDevs, 0) { return 0; }
+HLE("winmm.dll", waveOutGetNumDevs, 0) { return 0; }
+HLE("winmm.dll", waveInGetDevCapsA, 3) { return kMmBadDeviceId; }
+HLE("winmm.dll", waveOutGetDevCapsA, 3) { return kMmBadDeviceId; }
+HLE("winmm.dll", waveInOpen, 6) {
+  if (Arg(c, 0)) Wr32(Arg(c, 0), 0);
+  return kMmNoDriver;
+}
+HLE("winmm.dll", waveOutOpen, 6) {
+  if (Arg(c, 0)) Wr32(Arg(c, 0), 0);
+  return kMmNoDriver;
+}
+HLE("winmm.dll", waveInClose, 1) { return kMmInvalHandle; }
+HLE("winmm.dll", waveOutClose, 1) { return kMmInvalHandle; }
+HLE("winmm.dll", waveInPrepareHeader, 3) { return kMmInvalHandle; }
+HLE("winmm.dll", waveInUnprepareHeader, 3) { return kMmInvalHandle; }
+HLE("winmm.dll", waveInAddBuffer, 3) { return kMmInvalHandle; }
+HLE("winmm.dll", waveInStart, 1) { return kMmInvalHandle; }
+HLE("winmm.dll", waveInStop, 1) { return kMmInvalHandle; }
+HLE("winmm.dll", waveInReset, 1) { return kMmInvalHandle; }
+HLE("winmm.dll", waveInGetPosition, 3) { return kMmInvalHandle; }
+HLE("winmm.dll", waveOutPrepareHeader, 3) { return kMmInvalHandle; }
+HLE("winmm.dll", waveOutUnprepareHeader, 3) { return kMmInvalHandle; }
+HLE("winmm.dll", waveOutWrite, 3) { return kMmInvalHandle; }
+HLE("winmm.dll", waveOutReset, 1) { return kMmInvalHandle; }
+HLE("winmm.dll", waveOutSetVolume, 2) { return kMmInvalHandle; }
 HLE("winmm.dll", waveInMessage, 4) { return 8; }
 
 }  // namespace
