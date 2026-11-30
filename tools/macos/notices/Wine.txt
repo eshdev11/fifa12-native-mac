@@ -1,0 +1,4 @@
+The bundled i386-windows/d3dx9_41.dll is from Wine Devel 11.21.
+Source: https://gitlab.winehq.org/wine/wine/-/tree/wine-11.21
+SHA-256: 26c01c63a6ddc7439d36580d995118fd5afa363366f46c7153df218710924def
+See Wine-COPYING.LIB for the LGPL 2.1 license.

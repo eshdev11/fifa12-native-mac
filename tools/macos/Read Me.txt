@@ -1,0 +1,13 @@
+FIFA 12 Setup for Apple Silicon on macOS 27.x
+
+Unzip the entire setup kit. Keep the files together and open “Install FIFA 12.command”.
+Drag your original FIFA 12.7z into the Terminal window and press Return.
+Apple's Command Line Tools are needed for the one-time build. If prompted to install them, finish installation and open the command again.
+
+Setup displays elapsed time, the current step, and progress while extracting, translating and compiling. Linking can take several minutes. Logs, including compiler output, are in ~/Library/Logs/FIFA 12 Setup. Ctrl-C cancels a running install.
+
+Open FIFA 12 from Applications when Setup reports success. If /Applications is not writable, Setup uses ~/Applications. The installed app contains its game data and native libraries. Saves and preferences are kept in ~/Library/Application Support/fifa12.
+
+For a custom location, an update, or an extracted game folder, run “Install FIFA 12.command” with --help in Terminal. The --replace option keeps the existing app in place until its replacement has been signed and verified.
+
+This developer build is locally signed. It has not been notarized by Apple.

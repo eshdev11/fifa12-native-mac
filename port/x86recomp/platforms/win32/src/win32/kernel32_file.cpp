@@ -424,6 +424,22 @@ HLE64("kernel32.dll", WriteFile, 5) {
   return 1;
 }
 
+static off_t SeekFile(int fd, int64_t distance, uint32_t method) {
+  constexpr uint32_t kErrorNegativeSeek = 131;
+  constexpr int origins[] = {SEEK_SET, SEEK_CUR, SEEK_END};
+  if (method > 2) {
+    SetLastError(kErrorInvalidParameter);
+    return -1;
+  }
+  off_t pos = lseek(fd, distance, origins[method]);
+  if (pos < 0) {
+    // The VC90 CRT probes the last byte of text files opened for update.
+    // On an empty file it expects ERROR_NEGATIVE_SEEK and continues opening.
+    SetLastError(errno == EINVAL && distance < 0 ? kErrorNegativeSeek : kErrorInvalidParameter);
+  }
+  return pos;
+}
+
 HLE64("kernel32.dll", SetFilePointer, 4) {
   int fd = FdOf(Arg(c, 0));
   int64_t dist = int32_t(Arg(c, 1));
@@ -434,9 +450,8 @@ HLE64("kernel32.dll", SetFilePointer, 4) {
     SetLastError(kErrorInvalidHandle);
     return 0xFFFFFFFF;
   }
-  off_t r = lseek(fd, dist, method == 0 ? SEEK_SET : method == 1 ? SEEK_CUR : SEEK_END);
+  off_t r = SeekFile(fd, dist, method);
   if (r < 0) {
-    SetLastError(kErrorInvalidParameter);
     return 0xFFFFFFFF;
   }
   if (hi) Wr32(hi, uint32_t(uint64_t(r) >> 32));
@@ -458,9 +473,8 @@ HLE64("kernel32.dll", SetFilePointerEx, 5) {
     SetLastError(kErrorInvalidHandle);
     return 0;
   }
-  off_t r = lseek(fd, dist, method == 0 ? SEEK_SET : method == 1 ? SEEK_CUR : SEEK_END);
+  off_t r = SeekFile(fd, dist, method);
   if (r < 0) {
-    SetLastError(kErrorInvalidParameter);
     return 0;
   }
   if (out) {

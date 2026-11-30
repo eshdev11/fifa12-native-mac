@@ -7,6 +7,10 @@
 // with msvcr90.dll and msvcp90.dll from the game's own VC++ 2008 SP1
 // redistributable next to it. Default: $FIFA12_GAME_DIR.
 
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#include <filesystem>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -86,6 +90,17 @@ int main(int argc, char** argv) {
     game_dir = argv[1];
   else if (const char* env = std::getenv("FIFA12_GAME_DIR"))
     game_dir = env;
+#ifdef __APPLE__
+  if (game_dir.empty()) {
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (_NSGetExecutablePath(path.data(), &size) == 0) {
+      auto data = std::filesystem::path(path.c_str()).parent_path().parent_path() / "Resources/Game";
+      if (std::filesystem::is_regular_file(data / "fifa.exe")) game_dir = data.string();
+    }
+  }
+#endif
   if (game_dir.empty()) {
     std::fprintf(stderr, "usage: fifa12 <path to \"FIFA 12/Game\">  (or set FIFA12_GAME_DIR)\n");
     return 2;
