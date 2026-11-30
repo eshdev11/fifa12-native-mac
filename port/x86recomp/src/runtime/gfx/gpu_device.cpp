@@ -42,6 +42,10 @@
 #include "ff_frag.h"
 #include "ff_vert.h"
 
+#if defined(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+extern "C" bool SDLCALL Recomp_ResolveMetalDepth(SDL_GPUCommandBuffer*, SDL_GPUTexture*, SDL_GPUTexture*);
+#endif
+
 namespace recomp::gfx {
 
 namespace {
@@ -700,11 +704,19 @@ class GpuDevice final : public Device {
     if (a == depths_.end() || b == depths_.end() || a == b) return false;
     const Depth& s = a->second;
     const Depth& d = b->second;
-    if (s.w != d.w || s.h != d.h || s.gpu_format != d.gpu_format || s.samples != d.samples ||
-        s.samples > 1)
-      return false;
+    if (s.w != d.w || s.h != d.h || s.fmt != d.fmt || s.gpu_format != d.gpu_format ||
+        s.layers != 1 || d.layers != 1 || d.samples != 1) return false;
     Flush();  // the draws that wrote it first
     SDL_GPUCommandBuffer* cmd = Begin();
+    if (s.samples > 1) {
+#if defined(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+      if (!Recomp_ResolveMetalDepth(cmd, s.tex, d.tex)) return false;
+      Submit(cmd);
+      return true;
+#else
+      return false;
+#endif
+    }
     SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
     SDL_GPUTextureLocation from{}, to{};
     from.texture = s.tex;

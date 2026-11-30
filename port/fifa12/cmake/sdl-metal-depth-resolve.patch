@@ -1,0 +1,42 @@
+--- a/src/gpu/metal/SDL_gpu_metal.m
++++ b/src/gpu/metal/SDL_gpu_metal.m
+@@ -2266,3 +2266,39 @@
++// Encode a whole-surface sample-zero depth/stencil resolve between SDL
++// passes. Track both allocations until SDL retires this command buffer.
++__attribute__((visibility("default"))) bool Recomp_ResolveMetalDepth(SDL_GPUCommandBuffer *commandBuffer,
++                                                   SDL_GPUTexture *source,
++                                                   SDL_GPUTexture *destination)
++{
++    @autoreleasepool {
++        MetalCommandBuffer *cmd = (MetalCommandBuffer *)commandBuffer;
++        MetalTextureContainer *src = (MetalTextureContainer *)source;
++        MetalTextureContainer *dst = (MetalTextureContainer *)destination;
++        MetalTexture *from = src->activeTexture;
++        MetalTexture *to = METAL_INTERNAL_PrepareTextureForWrite(cmd->renderer, dst, false);
++        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
++        pass.depthAttachment.texture = from->handle;
++        pass.depthAttachment.resolveTexture = to->handle;
++        pass.depthAttachment.loadAction = MTLLoadActionLoad;
++        pass.depthAttachment.storeAction = MTLStoreActionStoreAndMultisampleResolve;
++        pass.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
++        if (IsStencilFormat(src->header.info.format)) {
++            pass.stencilAttachment.texture = from->handle;
++            pass.stencilAttachment.resolveTexture = to->handle;
++            pass.stencilAttachment.loadAction = MTLLoadActionLoad;
++            pass.stencilAttachment.storeAction = MTLStoreActionStoreAndMultisampleResolve;
++            pass.stencilAttachment.stencilResolveFilter = MTLMultisampleStencilResolveFilterSample0;
++        }
++        id<MTLRenderCommandEncoder> encoder = [cmd->handle renderCommandEncoderWithDescriptor:pass];
++        if (!encoder) {
++            return false;
++        }
++        [encoder endEncoding];
++        METAL_INTERNAL_TrackTexture(cmd, from);
++        METAL_INTERNAL_TrackTexture(cmd, to);
++        return true;
++    }
++}
++
+ static void METAL_BeginRenderPass(
+     SDL_GPUCommandBuffer *commandBuffer,
+     const SDL_GPUColorTargetInfo *colorTargetInfos,

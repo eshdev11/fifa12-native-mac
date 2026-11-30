@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <set>
 #include <cstring>
@@ -416,22 +417,26 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::StretchRect", D3DDev9_StretchRect, 6) {
   auto* src = com::As<Surface>(Arg(c, 1));
   auto* dst = com::As<Surface>(Arg(c, 3));
   if (!src || !dst || src == dst) return D3DERR_INVALIDCALL;
-  // Depth to depth (a multisampled depth surface's resolve, or a copy):
-  // D3D9 allows it between depth-stencil surfaces of one size, no filter.
-  // A copy where the backend can; a multisampled source cannot be resolved
-  // on SDL_GPU, so as mtld3d does where it cannot, the resolve is skipped
-  // (warned once) and the destination keeps its depth: the colour stays
-  // multisampled, only effects reading the resolved depth may lag.
+  // Whole depth surfaces only. A successful call must update the destination.
   if (src->kind == Surface::Kind::DepthStencil || dst->kind == Surface::Kind::DepthStencil) {
     if (src->kind != dst->kind) return D3DERR_INVALIDCALL;
-    if (d->gfx->CopyDepth(src->depth, dst->depth)) return D3D_OK;
-    static int warned = 0;
-    if (warned++ == 0)
-      WarnF("d3d9: StretchRect depth %ux%u (%d samples) -> %ux%u: %s, skipped\n",
-            src->desc.Width, src->desc.Height, d->gfx->DepthSamples(src->depth),
-            dst->desc.Width, dst->desc.Height,
-            d->gfx->DepthSamples(src->depth) > 1 ? "no depth resolve on SDL_GPU"
-                                                 : "not a matching copy");
+    auto full = [](Surface* surface, uint32_t rect) {
+      auto r = SurfaceRect(surface, rect);
+      return r.left == 0 && r.top == 0 && r.right == int32_t(surface->desc.Width) &&
+             r.bottom == int32_t(surface->desc.Height);
+    };
+    // With identical extents there is no spatial filtering. FIFA may
+    // supply explicit whole-surface rectangles or a point/linear filter.
+    if (!full(src, Arg(c, 2)) || !full(dst, Arg(c, 4)) || Arg(c, 5) > 2)
+      return D3DERR_INVALIDCALL;
+    if (!d->gfx->CopyDepth(src->depth, dst->depth)) return D3DERR_INVALIDCALL;
+    if (src->desc.MultiSampleType > 1) {
+      static std::once_flag report;
+      std::call_once(report, [&] {
+        std::fprintf(stderr, "d3d9: resolved %ux%u %ux MSAA depth\n",
+                     src->desc.Width, src->desc.Height, src->desc.MultiSampleType);
+      });
+    }
     return D3D_OK;
   }
   gfx::ColorTarget s = StretchTarget(src, "source"), t = StretchTarget(dst, "destination");

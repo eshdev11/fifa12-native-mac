@@ -3,7 +3,9 @@
 
 include(FetchContent)
 
-find_package(SDL3 3.4 REQUIRED CONFIG)  # SDL_GPUVulkanOptions
+if(NOT TARGET SDL3::SDL3)
+  find_package(SDL3 3.4 REQUIRED CONFIG)  # SDL_GPUVulkanOptions
+endif()
 find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 # ffmpeg (LGPL, linked dynamically): MP3 for Miles streams, Bink and
@@ -56,6 +58,9 @@ add_library(recomp_gfx SHARED
   src/runtime/gfx/shader_compile.cpp)
 target_include_directories(recomp_gfx PUBLIC src)
 target_compile_features(recomp_gfx PUBLIC cxx_std_20)
+if(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+  target_compile_definitions(recomp_gfx PRIVATE RECOMP_SDL_METAL_DEPTH_RESOLVE)
+endif()
 # Shaders translated at run time (Direct3D 9) are compiled then: glslang
 # to SPIR-V, and SPIRV-Cross to MSL on macOS (gfx/shader_compile.cpp).
 find_package(glslang CONFIG REQUIRED)
