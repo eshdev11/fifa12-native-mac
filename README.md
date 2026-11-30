@@ -11,6 +11,8 @@ Play offline on macOS 27.x. Allow 15 GiB of free space after downloading.
 
 If prompted, install Apple’s Command Line Tools and reopen the installer.
 
+**Install time:** On an M5 MacBook Air, setup from the downloaded archive took **24 min 28 sec**. Compilation took **7 min 20 sec**, and ThinLTO linking and bundling took **10 min 21 sec**. Other Macs may vary.
+
 ## Graphics settings
 
 Unzip [FIFA 12 Settings](https://github.com/eshdev11/fifa12-native-mac/releases/download/macos27-cli-3/FIFA-12-Settings.zip), open the app, and save your changes before launching the game.
