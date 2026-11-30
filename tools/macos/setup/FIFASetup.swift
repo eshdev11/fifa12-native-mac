@@ -148,14 +148,25 @@ final class Setup: NSObject, NSApplicationDelegate {
                 details.textStorage?.append(NSAttributedString(string: error.localizedDescription))
             }
             process.waitUntilExit()
-            activeProcess = nil
+            finish(success: process.terminationStatus == 0, apps: apps)
+        }
+    }
+
+    func finish(success: Bool, apps: URL) {
+        activeProcess = nil
+        window.standardWindowButton(.closeButton)?.isEnabled = true
+        progress.stopAnimation(nil)
+        root.enabled = !success
+        choose.isEnabled = !success
+        install.isEnabled = true
+        if success {
+            install.title = "Done"
+            install.target = window
+            install.action = #selector(NSWindow.performClose(_:))
+            status.stringValue = "Installed in " + apps.path
+        } else {
             install.title = "Install"
-            root.enabled = true
-            choose.isEnabled = true
-            install.isEnabled = true
-            window.standardWindowButton(.closeButton)?.isEnabled = true
-            progress.stopAnimation(nil)
-            status.stringValue = process.terminationStatus == 0 ? "Installed in " + apps.path : "Setup stopped. See details above."
+            status.stringValue = "Setup stopped. See details above."
         }
     }
 
