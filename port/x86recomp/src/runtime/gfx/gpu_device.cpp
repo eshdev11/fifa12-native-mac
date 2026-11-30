@@ -1516,6 +1516,13 @@ void r_color0(inout vec4 c) {
     const TextureId id = next_id_++;
     textures_[id] = t;
     tex_gen_++;
+    // A new render target starts as zeros (after Awis13/x86recomp liberty,
+    // gfx/metal_new_target.h): Metal leaves a new texture's contents
+    // undefined, D3D9 drivers give zeros, and games rely on it (a target
+    // blended into before its colour is ever cleared; NaNs in a float
+    // target that would stay for good).
+    if (t.rt)
+      for (int level = 0; level < d.levels; level++) ClearImage(id, level, Color{0, 0, 0, 0});
     return id;
   }
 
