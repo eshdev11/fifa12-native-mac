@@ -82,6 +82,9 @@ struct GameConfig : recomp::GameConfig {
     bool static_import = false;
   };
   std::vector<LiftedDll> lifted_dlls;
+
+  // Guest Winsock calls must not open host sockets or transmit packets.
+  bool offline_winsock = false;
 };
 
 }  // namespace win32

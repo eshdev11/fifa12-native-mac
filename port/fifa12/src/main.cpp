@@ -24,6 +24,7 @@ constexpr const char* kInstallDir = "C:\\Program Files\\EA SPORTS\\FIFA 12\\";
 recomp::win32::GameConfig MakeConfig() {
   recomp::win32::GameConfig g;
   g.id = "fifa12";
+  g.offline_winsock = true;
   // fifa.exe runs from <Install Dir>Game\ and exits otherwise
   // ("Game not running from installed location").
   g.guest_dir = std::string(kInstallDir) + "Game";

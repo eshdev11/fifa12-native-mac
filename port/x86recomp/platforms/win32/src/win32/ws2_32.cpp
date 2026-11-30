@@ -163,6 +163,10 @@ RECOMP_WS2(112, WSASetLastError, 1) {
 }
 
 RECOMP_WS2(23, socket, 3) {
+  if (Game().offline_winsock) {
+    t_wsa_error = kWsaENetDown;
+    return InvalidSocket();
+  }
   int af = HostFamily(uint16_t(Arg(c, 0)));
   if (af < 0) {
     t_wsa_error = kWsaEAfNoSupport;
@@ -220,6 +224,7 @@ RECOMP_WS2(10, ioctlsocket, 3) {
 }
 
 RECOMP_WS2(20, sendto, 6) {
+  if (Game().offline_winsock) return Fail(kWsaENetUnreach);
   int fd = SocketFd(Arg(c, 0));
   if (fd < 0) return Fail(kWsaENotSock);
   sockaddr_storage sa;
