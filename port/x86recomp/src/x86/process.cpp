@@ -1,3 +1,4 @@
+#include <string>
 #include <unordered_map>
 // Process and thread bring-up: the arena, guest threads' stacks and Ctx,
 // and the host threads that run guest code. The platform does the rest
@@ -329,7 +330,12 @@ int GuestThreadPriority(const Thread* t) {
 
 void ApplyGuestThreadQos(const Thread* t) {
 #if defined(__APPLE__)
-  if (!t) return;
+  // <ID>_QOS=0 (FIFA12_QOS=0): leave every thread at the default class.
+  static const bool off = [] {
+    const char* e = Env("QOS");
+    return e && *e == '0';
+  }();
+  if (!t || off) return;
   int p;
   {
     std::lock_guard<std::mutex> l(g_qos_mu);
