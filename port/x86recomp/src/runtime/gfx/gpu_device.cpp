@@ -1673,8 +1673,17 @@ void r_color0(inout vec4 c) {
     const int w = c.right - c.left, h = c.bottom - c.top;
     if (w <= 0 || h <= 0) return;
     if (Pending(t.tex)) Flush();
+    // A8L8 is stored in BGRA8 so shaders see (L, L, L, A), including for volume slices.
+    std::vector<uint32_t> expanded;
+    uint32_t row = RowPitch(t.fmt, uint32_t(w));
+    if (t.fmt == Format::A8L8) {
+      expanded.resize(size_t(w) * h);
+      ConvertToArgb(static_cast<const uint8_t*>(src), pitch, t.fmt, w, h, expanded.data());
+      src = expanded.data();
+      pitch = row = uint32_t(w) * 4;
+    }
     QueueUpload(t.tex, level, c.left, c.top, w, h, src, pitch, RowCount(t.fmt, uint32_t(h)),
-                RowPitch(t.fmt, uint32_t(w)), false, IsCompressed(t.fmt), volume ? 0 : layer);
+                row, false, IsCompressed(t.fmt), volume ? 0 : layer);
     if (volume) uploads_.back().z = uint32_t(layer);
   }
 
@@ -1688,7 +1697,8 @@ void r_color0(inout vec4 c) {
     const uint32_t w = uint32_t(c.right - c.left), h = uint32_t(c.bottom - c.top);
     if (!w || !h || IsCompressed(t.fmt) || t.samples > 1) return;
     Flush();
-    const uint32_t row = RowPitch(t.fmt, w), size = row * h;
+    const uint32_t row = t.fmt == Format::A8L8 ? w * 4 : RowPitch(t.fmt, w);
+    const uint32_t size = row * h;
     SDL_GPUTransferBufferCreateInfo tbi{};
     tbi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
     tbi.size = size;
@@ -1699,7 +1709,8 @@ void r_color0(inout vec4 c) {
     SDL_GPUTextureRegion src{};
     src.texture = t.tex;
     src.mip_level = Uint32(level);
-    src.layer = Uint32(layer);
+    if (t.kind == TextureKind::Tex3D) src.z = Uint32(layer);
+    else src.layer = Uint32(layer);
     src.x = Uint32(c.left);
     src.y = Uint32(c.top);
     src.w = w;
@@ -1714,8 +1725,18 @@ void r_color0(inout vec4 c) {
     SubmitOpen();
     Drain();
     const auto* p = static_cast<const uint8_t*>(SDL_MapGPUTransferBuffer(dev_, tb, false));
-    for (uint32_t y = 0; y < h; y++)
-      std::memcpy(static_cast<uint8_t*>(dst) + size_t(y) * pitch, p + size_t(y) * row, row);
+    for (uint32_t y = 0; y < h; y++) {
+      auto* out = static_cast<uint8_t*>(dst) + size_t(y) * pitch;
+      const auto* in = p + size_t(y) * row;
+      if (t.fmt == Format::A8L8) {
+        for (uint32_t x = 0; x < w; x++) {
+          out[2 * x] = in[4 * x];
+          out[2 * x + 1] = in[4 * x + 3];
+        }
+      } else {
+        std::memcpy(out, in, row);
+      }
+    }
     SDL_UnmapGPUTransferBuffer(dev_, tb);
     SDL_ReleaseGPUTransferBuffer(dev_, tb);
   }

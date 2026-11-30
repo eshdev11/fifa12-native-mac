@@ -2,6 +2,7 @@
 #include <SDL3/SDL.h>
 
 #include <cstdio>
+#include <cstring>
 #include "runtime/gfx/device.h"
 
 using namespace recomp;
@@ -80,6 +81,36 @@ int main() {
   probe(4, 0xffffffff, .5f, 4, 1, 0xffffffff);
   probe(4, 0xff000000, .5f, 4, 1, 0xff0000ff);
   probe(3, 0, .5f, 4, 1, 0xffff00ff);
+  // D3D9 A8L8 cloth volume. Distinct slices, padded rows and unequal L/A
+  // catch both upload-stride mistakes and incorrect sampled channel values.
+  gfx::ImageDesc desc;
+  desc.w = desc.h = desc.layers = 2;
+  desc.kind = gfx::TextureKind::Tex3D;
+  desc.fmt = gfx::Format::A8L8;
+  const auto volume = device->CreateImage(desc);
+  const uint16_t slice0[6]{};
+  const uint16_t slice1[6] = {0x1122, 0x3344, 0, 0x5566, 0x789a, 0};
+  device->UpdateImage(volume, 0, 0, {0, 0, 2, 2}, slice0, 6);
+  device->UpdateImage(volume, 0, 1, {0, 0, 2, 2}, slice1, 6);
+  uint16_t back[6]{};
+  device->ReadImage(volume, 0, 1, {0, 0, 2, 2}, back, 6);
+  if (std::memcmp(slice1, back, sizeof(back)) != 0) {
+    std::fprintf(stderr, "A8L8 volume slice readback mismatch\n");
+    ++failures;
+  }
+  device->DestroyShader(draw.ps);
+  ps.samplers[0].type = hlsl::ParamType::Sampler3D;
+  ps.glsl = R"(
+    layout(R_FLOAT_BINDING) uniform Constants { vec4 probe; };
+    layout(R_SAMPLER_BINDING(9)) uniform sampler3D cloth;
+    layout(location=0) out vec4 pixel;
+    void main() { pixel = vec4(textureLod(cloth, probe.xyz, 0.0).rga, 1.0); }
+  )";
+  draw.ps = device->CreateShader(ps);
+  draw.textures[9] = volume;
+  probe(3, 0, .75f, .75f, .75f, 0xff9a9a78);
+  probe(3, 0, .75f, .75f, .25f, 0xff000000);
+  device->DestroyTexture(volume);
   device->DestroyShader(draw.ps);
   device->DestroyShader(draw.vs);
   return failures ? 1 : 0;
