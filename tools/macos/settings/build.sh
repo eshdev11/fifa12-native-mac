@@ -7,7 +7,8 @@ mkdir -p "$(dirname "$app")"
 stage=$(mktemp -d "$(dirname "$app")/.fifa-settings-XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 bundle="$stage/FIFA 12 Settings.app"
-mkdir -p "$bundle/Contents/MacOS"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
+cp ../icons/Settings.icns ../icons/Lucide-LICENSE "$bundle/Contents/Resources/"
 xcrun swiftc -O -parse-as-library -target arm64-apple-macosx27.0 GraphicsINI.swift FIFASettings.swift -o "$bundle/Contents/MacOS/FIFA12Settings"
 cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -16,7 +17,8 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>FIFA12Settings</string>
 <key>CFBundleName</key><string>FIFA 12 Settings</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleIconFile</key><string>Settings.icns</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>27.0</string>
 </dict></plist>
 PLIST

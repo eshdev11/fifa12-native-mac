@@ -156,13 +156,15 @@ if __name__ == '__main__':
         folder = Path(temp) / 'FIFA 12 Setup.app'
         contents = folder/'Contents'
         bundle(contents/'Resources/kit')
+        copy(SCRIPTS/'icons/Setup.icns', contents/'Resources/Setup.icns')
+        copy(SCRIPTS/'icons/Lucide-LICENSE', contents/'Resources/Lucide-LICENSE')
         executable = contents/'MacOS/FIFA12Setup'
         executable.parent.mkdir()
         subprocess.run(['xcrun', 'swiftc', '-O', '-parse-as-library', '-target', 'arm64-apple-macosx27.0',
                         SCRIPTS/'setup/FIFASetup.swift', '-o', executable], check=True)
         with (contents/'Info.plist').open('wb') as plist:
             plistlib.dump(dict(CFBundleIdentifier='local.fifa12.setup', CFBundleName='FIFA 12 Setup',
-                               CFBundleExecutable='FIFA12Setup', CFBundleVersion='1',
+                               CFBundleExecutable='FIFA12Setup', CFBundleIconFile='Setup.icns', CFBundleVersion='2',
                                CFBundlePackageType='APPL', LSMinimumSystemVersion='27.0'), plist)
         identity = os.environ.get('FIFA12_SIGN_IDENTITY')
         flags = ['--options', 'runtime', '--timestamp'] if identity else []
