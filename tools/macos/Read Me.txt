@@ -6,7 +6,19 @@ Apple's Command Line Tools are needed for the one-time build. If prompted to ins
 
 Setup displays elapsed time, the current step, and progress while extracting, translating and compiling. Linking can take several minutes. Logs, including compiler output, are in ~/Library/Logs/FIFA 12 Setup. Ctrl-C cancels a running install.
 
-Open FIFA 12 from Applications when Setup reports success. If /Applications is not writable, Setup uses ~/Applications. The installed app contains its game data and native libraries. Saves and preferences are kept in ~/Library/Application Support/fifa12.
+Open FIFA 12 from Applications when Setup reports success. If /Applications is not writable, Setup uses ~/Applications. The installed app contains its game data and native libraries. To find your player profiles and settings, open Finder, press Shift-Command-G, and paste this folder path:
+
+~/Library/Application Support/fifa12/drive_c/Documents and Settings/Player/My Documents/FIFA 12
+
+Copy this folder to back up your saves before moving to another Mac.
+
+Optional frame timing
+
+Quit FIFA 12, then run this in Terminal to show the Metal performance HUD for one session:
+
+open --env FIFA12_HUD=1 -a "/Applications/FIFA 12.app"
+
+If you installed the app elsewhere, use its actual path. For a replay stutter, compare frame time and GPU time the first and second time you open the same replay. A screenshot of the HUD and a note about when the hitch occurs can help with troubleshooting. Quit and reopen normally to play with the HUD off.
 
 For a custom location, an update, or an extracted game folder, run “Install FIFA 12.command” with --help in Terminal. The --replace option keeps the existing app in place until its replacement has been signed and verified.
 
