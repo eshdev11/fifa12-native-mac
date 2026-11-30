@@ -1,6 +1,10 @@
 # FIFA 12 for Apple Silicon
 
-Play offline on macOS 27.x. Allow 15 GiB of free space after downloading.
+## Requirements
+
+- An Apple Silicon Mac (M1 or later) running **macOS 27.x**.
+- **Apple’s Command Line Tools for Xcode** for the one-time build. If prompted, install them and reopen Setup. They provide Python 3, Make, and Clang.
+- The supported **FIFA 12.7z** archive and **15 GiB of free space** on the install drive after downloading.
 
 ## Install and play
 
@@ -10,8 +14,6 @@ The installer is a test build pending Apple notarization. Gatekeeper may block i
 2. Download [FIFA 12 Setup (Preview)](https://github.com/eshdev11/fifa12-native-mac/releases/download/setup-preview-1/FIFA-12-Setup.zip), unzip it, and open **FIFA 12 Setup.app**.
 3. Drop **FIFA 12.7z** into the setup window and click **Install**.
 4. When setup finishes, open **FIFA 12** from Applications.
-
-If prompted, install Apple’s Command Line Tools and reopen the installer.
 
 **Install time:** On an M5 MacBook Air, setup from the downloaded archive took **24 min 28 sec**. Compilation took **7 min 20 sec**, and ThinLTO linking and bundling took **10 min 21 sec**. Other Macs may vary.
 
