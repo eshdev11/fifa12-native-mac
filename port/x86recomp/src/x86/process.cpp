@@ -330,10 +330,11 @@ int GuestThreadPriority(const Thread* t) {
 
 void ApplyGuestThreadQos(const Thread* t) {
 #if defined(__APPLE__)
-  // <ID>_QOS=0 (FIFA12_QOS=0): leave every thread at the default class.
+  // Off by default (every thread at the default class); <ID>_QOS=1
+  // (FIFA12_QOS=1) turns the mapping on.
   static const bool off = [] {
     const char* e = Env("QOS");
-    return e && *e == '0';
+    return !(e && *e == '1');
   }();
   if (!t || off) return;
   int p;
