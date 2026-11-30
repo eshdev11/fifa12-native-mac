@@ -1,6 +1,5 @@
 # kind	jmp	function
 undecoded	4c4491	4c4450
-undecoded	696a89	696a20
 undecoded	b1e9d3	b1e490
 undecoded	ba3e6d	ba3e00
 undecoded	feb24f	fea800

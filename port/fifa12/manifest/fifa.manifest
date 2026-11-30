@@ -1,1 +1,2 @@
-# fifa: lifter overrides (extra entries, names, resume sites). Empty for now.
+# MSVC switch at 00696A89: EDX <= EBX (5), six pointers at 00696BC8.
+jumptable 00696A89 00696A90 00696A97 00696B50 00696B76 00696B8F 00696AB6

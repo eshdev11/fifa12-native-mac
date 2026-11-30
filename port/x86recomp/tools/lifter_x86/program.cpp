@@ -152,6 +152,24 @@ bool Program::LoadManifest(const std::string& path, std::string* err) {
     if (kind == "entry") {
       entries.insert(va);
       if (!name.empty()) names[va] = name;
+    } else if (kind == "jumptable") {
+      // Explicit local switch destinations, in the module's preferred VA space.
+      std::istringstream values(name);
+      uint64_t target;
+      std::set<uint64_t> targets;
+      if (TextOf(va) != &mod || name.empty()) {
+        *err = path + ":" + std::to_string(no) + ": invalid jumptable";
+        return false;
+      }
+      while (values >> std::ws && !values.eof()) {
+        if (!(values >> std::hex >> target) ||
+            TextOf(target + (mod.base - mod.preferred_base)) != &mod) {
+          *err = path + ":" + std::to_string(no) + ": invalid jumptable target";
+          return false;
+        }
+        targets.insert(target + (mod.base - mod.preferred_base));
+      }
+      jumptables[va].assign(targets.begin(), targets.end());
     } else if (kind == "name") {
       names[va] = name;
     } else if (kind == "resume") {
