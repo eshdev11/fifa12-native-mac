@@ -164,7 +164,8 @@ if __name__ == '__main__':
                         SCRIPTS/'setup/FIFASetup.swift', '-o', executable], check=True)
         with (contents/'Info.plist').open('wb') as plist:
             plistlib.dump(dict(CFBundleIdentifier='local.fifa12.setup', CFBundleName='FIFA 12 Setup',
-                               CFBundleExecutable='FIFA12Setup', CFBundleIconFile='Setup.icns', CFBundleVersion='2',
+                               CFBundleExecutable='FIFA12Setup', CFBundleIconFile='Setup.icns',
+                               CFBundleShortVersionString='5', CFBundleVersion='5.1',
                                CFBundlePackageType='APPL', LSMinimumSystemVersion='27.0'), plist)
         identity = os.environ.get('FIFA12_SIGN_IDENTITY')
         flags = ['--options', 'runtime', '--timestamp'] if identity else []

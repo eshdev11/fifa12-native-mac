@@ -47,7 +47,8 @@ final class Setup: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        window.title = "FIFA 12 Setup"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        window.title = version.map { "FIFA 12 Setup · Preview \($0)" } ?? "FIFA 12 Setup"
         window.isReleasedWhenClosed = false
         window.contentView = root
         root.registerForDraggedTypes([.fileURL])
