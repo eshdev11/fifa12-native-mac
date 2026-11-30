@@ -2,7 +2,8 @@
 
 ## Requirements
 
-- Apple Silicon Mac (M1 or later) running **macOS 27.x**. Tested on an M5 MacBook Air.
+- Apple Silicon M1 and above
+- macOS 27.x
 - **Apple’s Command Line Tools for Xcode** for the one-time build. If prompted, install them and reopen Setup. They provide Python 3, Make, and Clang.
 - The supported **FIFA 12.7z** archive and **15 GiB of free space** on the install drive after downloading.
 
