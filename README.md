@@ -4,36 +4,31 @@
 
 - Apple Silicon M1 and above
 - macOS 27.x
-- **Apple’s Command Line Tools for Xcode** for the one-time build. If prompted, install them and reopen Setup. They provide Python 3, Make, and Clang.
-- The supported **FIFA 12.7z** archive and **15 GiB of free space** on the install drive after downloading.
+- 15 GiB free on the install drive after downloading
+- Xcode Command Line Tools (Python 3, Make, Clang). If prompted, install them and reopen Setup.
 
 ## Release files
 
-The [latest release](https://github.com/eshdev11/fifa12-native-mac/releases/latest) includes two Mac apps.
+- [FIFA-12-Setup.zip](https://github.com/eshdev11/fifa12-native-mac/releases/latest/download/FIFA-12-Setup.zip) installs the game from your archive.
+- [FIFA-12-Settings.zip](https://github.com/eshdev11/fifa12-native-mac/releases/latest/download/FIFA-12-Settings.zip) changes graphics settings (optional).
 
-| Download | What it does |
-| --- | --- |
-| [FIFA-12-Setup.zip](https://github.com/eshdev11/fifa12-native-mac/releases/latest/download/FIFA-12-Setup.zip) | Installs FIFA 12 using your separate game archive. Start here. |
-| [FIFA-12-Settings.zip](https://github.com/eshdev11/fifa12-native-mac/releases/latest/download/FIFA-12-Settings.zip) | Optional app for changing graphics settings after installation. |
-
-The **Source code** archives are for developers. Both apps are pending Apple notarization. Gatekeeper may block them.
+The [release](https://github.com/eshdev11/fifa12-native-mac/releases/latest) also includes source code for developers. Gatekeeper may block the apps pending Apple notarization.
 
 ## Install and play
 
 1. Download **FIFA 12.7z** from [Internet Archive](https://archive.org/details/fifa-12_202603). Keep it compressed.
-2. Unzip **FIFA-12-Setup.zip** and open **FIFA 12 Setup.app**.
-3. Drop **FIFA 12.7z** into the setup window and click **Install**.
-4. When setup finishes, open **FIFA 12** from Applications.
+2. Unzip Setup, open **FIFA 12 Setup.app**, drop in **FIFA 12.7z**, and click **Install**.
+3. Open **FIFA 12** from Applications.
 
-**Install time:** On an M5 MacBook Air, the previous installer took **24 min 28 sec**. Compilation took **7 min 20 sec**, and ThinLTO linking and bundling took **10 min 21 sec**. The new 7-Zip extraction step took 24 seconds in a separate test. Other Macs may vary.
+**M5 MacBook Air install time: 16 min 48 sec**, including 22 sec for extraction, 5 min 55 sec for compilation, and 7 min 43 sec for ThinLTO linking and bundling.
 
 ## Graphics settings
 
-Quit FIFA 12, unzip **FIFA-12-Settings.zip**, and open **FIFA 12 Settings.app**. Choose your **resolution**, **rendering quality**, **anti-aliasing** (Off, 2× MSAA, or 4× MSAA), and **Wait for VSync**. Click **Save**, then launch FIFA 12 to use the new settings.
+Quit FIFA, unzip Settings, and open **FIFA 12 Settings.app**. Choose resolution, quality, MSAA (Off, 2×, 4×), and VSync. Click **Save** and relaunch FIFA.
 
 ## Repository layout
 
-- [port/fifa12](port/fifa12/) — FIFA launcher and build configuration.
-- [port/x86recomp](port/x86recomp/) — x86 translation, graphics, audio, and input.
-- [tools/macos](tools/macos/) — Swift Setup and Settings apps and release packaging.
-- [tools](tools/) — game analysis scripts. [patches](patches/) — reference changes to x86recomp.
+- [port/fifa12](port/fifa12/) — launcher and build configuration
+- [port/x86recomp](port/x86recomp/) — x86 translation, graphics, audio, and input
+- [tools/macos](tools/macos/) — Swift apps and packaging
+- [tools](tools/) — analysis scripts · [patches](patches/) — x86recomp reference changes
