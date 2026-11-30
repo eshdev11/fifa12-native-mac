@@ -15,7 +15,7 @@ The installer is a test build pending Apple notarization. Gatekeeper may block i
 3. Drop **FIFA 12.7z** into the setup window and click **Install**.
 4. When setup finishes, open **FIFA 12** from Applications.
 
-**Install time:** On an M5 MacBook Air, setup from the downloaded archive took **24 min 28 sec**. Compilation took **7 min 20 sec**, and ThinLTO linking and bundling took **10 min 21 sec**. Other Macs may vary.
+**Install time:** On an M5 MacBook Air, the previous installer took **24 min 28 sec**. Compilation took **7 min 20 sec**, and ThinLTO linking and bundling took **10 min 21 sec**. The new 7-Zip extraction step took 24 seconds in a separate test. Other Macs may vary.
 
 ## Graphics settings
 

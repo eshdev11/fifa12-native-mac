@@ -122,8 +122,9 @@ def install(source, dest, work, jobs, report):
     redist = Path('__Installer/vc/vc2008sp1/redist/vcredist_x86.exe')
     if source.is_file():
         verify_archive(source, report)
-        report.say('[2/7] Extracting FIFA game data')
-        report.run(['/usr/bin/tar', '-xf', source, '-C', work, 'FIFA 12/Game', str(Path('FIFA 12') / redist)],
+        report.say('[2/7] Extracting FIFA game data with 7-Zip')
+        report.run([KIT/'bin/7zz', 'x', '-mmt=on', '-y', f'-o{work}', source,
+                    'FIFA 12/Game', str(Path('FIFA 12') / redist)],
                    status=lambda: f'Extracting: {copied_size(work / "FIFA 12"):.2f} GB written')
         (work / 'FIFA 12/Game').rename(game)
         crt = work / 'FIFA 12' / redist
