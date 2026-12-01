@@ -129,6 +129,8 @@ namespace recomp::gfx {
 
 struct MetalPresenter {
   id<MTLRenderPipelineState> pipeline;
+  bool trace_timing = SDL_GetHintBoolean("FIFA12_PRESENT_TIMING", false);
+  uint64_t frame_number = 0;
   std::shared_ptr<std::atomic_bool> shown = std::make_shared<std::atomic_bool>(false);
 };
 
@@ -178,7 +180,10 @@ void PresentMetalFrame(MetalPresenter& presenter, SDL_GPUCommandBuffer* cmd,
       return;
     auto layer = FifaMetalWindowLayer(window);
     if (layer.drawableSize.width < 1 || layer.drawableSize.height < 1) return;
+    const bool trace = presenter.trace_timing;
+    const double ready = trace ? CACurrentMediaTime() : 0;
     auto drawable = [layer nextDrawable];
+    const double acquired = trace ? CACurrentMediaTime() : 0;
     if (!drawable) return;
     auto command = FifaMetalCommand(cmd);
     int w = int(drawable.texture.width), h = int(drawable.texture.height);
@@ -197,9 +202,16 @@ void PresentMetalFrame(MetalPresenter& presenter, SDL_GPUCommandBuffer* cmd,
     [enc setFragmentTexture:FifaMetalTexture(cmd, front) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
-    if (!presenter.shown->load()) {
+    if (trace || !presenter.shown->load()) {
+      const auto frame = ++presenter.frame_number;
+      const double encoded = trace ? CACurrentMediaTime() : 0;
       auto shown = presenter.shown;
       [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+        // All four times use the host clock. A zero shown time is a dropped
+        // drawable. Capture scalars so callbacks may outlive the presenter.
+        if (trace)
+          std::fprintf(stderr, "metal-present %llu %.6f %.6f %.6f %.6f\n",
+                       static_cast<unsigned long long>(frame), ready, acquired, encoded, d.presentedTime);
         if (d.presentedTime > 0 && !shown->exchange(true))
           std::fprintf(stderr, "gfx: first native Metal frame displayed (%dx%d -> %dx%d)\n", width, height, w, h);
       }];

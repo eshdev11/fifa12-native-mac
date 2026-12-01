@@ -165,7 +165,7 @@ if __name__ == '__main__':
         with (contents/'Info.plist').open('wb') as plist:
             plistlib.dump(dict(CFBundleIdentifier='local.fifa12.setup', CFBundleName='FIFA 12 Setup',
                                CFBundleExecutable='FIFA12Setup', CFBundleIconFile='Setup.icns',
-                               CFBundleShortVersionString='5', CFBundleVersion='5.1',
+                               CFBundleShortVersionString='6', CFBundleVersion='6.0',
                                CFBundlePackageType='APPL', LSMinimumSystemVersion='27.0'), plist)
         identity = os.environ.get('FIFA12_SIGN_IDENTITY')
         flags = ['--options', 'runtime', '--timestamp'] if identity else []

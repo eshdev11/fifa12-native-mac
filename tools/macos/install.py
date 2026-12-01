@@ -216,7 +216,7 @@ def install(source, dest, work, jobs, report, gui):
     with (contents/'Info.plist').open('wb') as f:
         plistlib.dump(dict(CFBundleIdentifier=IDENTIFIER, CFBundleExecutable='fifa12', CFBundleName='FIFA 12',
                            CFBundleIconFile='FIFA12.icns', CFBundlePackageType='APPL', CFBundleVersion='1', LSMinimumSystemVersion=info['minimum'],
-                           NSHighResolutionCapable=True), f)
+                           LSEnvironment={'FIFA12_DIRECT_METAL': '1', 'FIFA12_METAL_PRESENT': '1'}, NSHighResolutionCapable=True), f)
     report.say('[7/7] Signing locally, verifying the app, and installing it')
     report.run(['/usr/bin/codesign','--force','--sign','-',app])
     report.run(['/usr/bin/codesign','--verify','--deep','--strict',app])
