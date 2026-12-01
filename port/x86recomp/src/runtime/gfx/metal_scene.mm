@@ -118,3 +118,95 @@ void EncodeMetalScene(SDL_GPUCommandBuffer* cmd,
 }
 
 }  // namespace recomp::gfx
+
+#import <QuartzCore/CAMetalLayer.h>
+#include "runtime/gfx/device.h"
+#include <atomic>
+#include <memory>
+extern "C" CAMetalLayer* FifaMetalWindowLayer(SDL_Window*);
+
+namespace recomp::gfx {
+
+struct MetalPresenter {
+  id<MTLRenderPipelineState> pipeline;
+  std::shared_ptr<std::atomic_bool> shown = std::make_shared<std::atomic_bool>(false);
+};
+
+MetalPresenter* CreateMetalPresenter(SDL_Window* window) {
+  @autoreleasepool {
+    CAMetalLayer* layer = FifaMetalWindowLayer(window);
+    if (!layer.device) return nullptr;
+    NSString* source = @R"(
+      #include <metal_stdlib>
+      using namespace metal;
+      struct Vertex { float4 position [[position]]; float2 uv; };
+      vertex Vertex showVertex(uint i [[vertex_id]]) {
+        float2 uv = float2((i << 1) & 2, i & 2);
+        return {float4(uv.x * 2 - 1, 1 - uv.y * 2, 0, 1), uv};
+      }
+      fragment float4 showFragment(Vertex v [[stage_in]], texture2d<float> front [[texture(0)]]) {
+        constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
+        return float4(front.sample(s, v.uv).rgb, 1);
+      }
+    )";
+    NSError* error = nil;
+    auto library = [layer.device newLibraryWithSource:source options:nil error:&error];
+    if (!library) {
+      WarnF("gfx: native present shader: %s", error.localizedDescription.UTF8String);
+      return nullptr;
+    }
+    auto desc = [MTLRenderPipelineDescriptor new];
+    desc.label = @"FIFA present";
+    desc.vertexFunction = [library newFunctionWithName:@"showVertex"];
+    desc.fragmentFunction = [library newFunctionWithName:@"showFragment"];
+    desc.colorAttachments[0].pixelFormat = layer.pixelFormat;
+    auto pipeline = [layer.device newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (!pipeline) {
+      WarnF("gfx: native present pipeline: %s", error.localizedDescription.UTF8String);
+      return nullptr;
+    }
+    return new MetalPresenter{pipeline};
+  }
+}
+
+void DestroyMetalPresenter(MetalPresenter* presenter) { delete presenter; }
+
+void PresentMetalFrame(MetalPresenter& presenter, SDL_GPUCommandBuffer* cmd,
+                       SDL_Window* window, SDL_GPUTexture* front, int width, int height) {
+  @autoreleasepool {
+    if (SDL_GetWindowFlags(window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_OCCLUDED))
+      return;
+    auto layer = FifaMetalWindowLayer(window);
+    if (layer.drawableSize.width < 1 || layer.drawableSize.height < 1) return;
+    auto drawable = [layer nextDrawable];
+    if (!drawable) return;
+    auto command = FifaMetalCommand(cmd);
+    int w = int(drawable.texture.width), h = int(drawable.texture.height);
+    const Rect r = FitRect(width, height, w, h);
+    auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    auto target = pass.colorAttachments[0];
+    target.texture = drawable.texture;
+    target.loadAction = MTLLoadActionClear;
+    target.storeAction = MTLStoreActionStore;
+    target.clearColor = MTLClearColorMake(0, 0, 0, 1);
+    auto enc = [command renderCommandEncoderWithDescriptor:pass];
+    if (!enc) FatalF("gfx: could not encode native presentation");
+    enc.label = @"FIFA present";
+    [enc setRenderPipelineState:presenter.pipeline];
+    [enc setViewport:MTLViewport{double(r.left), double(r.top), double(r.right-r.left), double(r.bottom-r.top), 0, 1}];
+    [enc setFragmentTexture:FifaMetalTexture(cmd, front) atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    if (!presenter.shown->load()) {
+      auto shown = presenter.shown;
+      [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+        if (d.presentedTime > 0 && !shown->exchange(true))
+          std::fprintf(stderr, "gfx: first native Metal frame displayed (%dx%d -> %dx%d)\n", width, height, w, h);
+      }];
+    }
+    [command presentDrawable:drawable];
+    NotePresentation({width, height, w, h, r});
+  }
+}
+
+}  // namespace recomp::gfx

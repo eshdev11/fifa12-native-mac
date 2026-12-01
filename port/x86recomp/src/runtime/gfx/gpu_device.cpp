@@ -422,6 +422,13 @@ class GpuDevice final : public Device {
       WarnF("gfx: SDL_ClaimWindowForGPUDevice: %s\n", SDL_GetError());
       return false;
     }
+#if defined(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+    if (window_ && SDL_GetHintBoolean("FIFA12_METAL_PRESENT", false) &&
+        SDL_strcmp(SDL_GetGPUDeviceDriver(dev_), "metal") == 0) {
+      metal_presenter_ = CreateMetalPresenter(window_);
+      if (!metal_presenter_) WarnF("gfx: native presentation unavailable; using SDL presentation");
+    }
+#endif
     SDL_GPUShaderCreateInfo vs{};
     vs.code = reinterpret_cast<const Uint8*>(kFfVert);
     vs.code_size = vs_size;
@@ -509,6 +516,9 @@ class GpuDevice final : public Device {
       if (b) SDL_ReleaseGPUTransferBuffer(dev_, b);
     if (vs_) SDL_ReleaseGPUShader(dev_, vs_);
     if (fs_) SDL_ReleaseGPUShader(dev_, fs_);
+#if defined(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+    DestroyMetalPresenter(metal_presenter_);
+#endif
     if (window_) SDL_ReleaseWindowFromGPUDevice(dev_, window_);
     SDL_DestroyGPUDevice(dev_);
   }
@@ -2815,24 +2825,33 @@ void r_color0(inout vec4 c) {
     SDL_GPUTexture* sc = nullptr;
     Uint32 sw = 0, sh = 0;
     if (!window_) return;  // no swap chain
+    uint64_t now = 0;
     if (mailbox_emulated_) {
       // One frame per refresh, on a grid of refresh periods: a frame
       // before the next grid point stays in the front buffer unshown, so
       // the vsync queue never fills and acquiring does not wait. If it
       // does wait (the grid drifted ahead of the display), the grid
       // restarts from the moment a drawable came free.
-      const uint64_t now = SDL_GetTicksNS();
+      now = SDL_GetTicksNS();
       if (next_show_ns_ && now < next_show_ns_) return;
       next_show_ns_ = next_show_ns_ && now < next_show_ns_ + refresh_ns_
                           ? next_show_ns_ + refresh_ns_
                           : now + refresh_ns_;
-      const bool ok = SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window_, &sc, &sw, &sh);
+    }
+#if defined(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+    if (metal_presenter_) {
+      PresentMetalFrame(*metal_presenter_, cmd, window_, front_, bb_w_, bb_h_);
       const uint64_t after = SDL_GetTicksNS();
-      if (after - now > refresh_ns_ / 4) next_show_ns_ = after + refresh_ns_;
-      if (!ok || !sc) return;
-    } else if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window_, &sc, &sw, &sh) || !sc) {
+      if (mailbox_emulated_ && after - now > refresh_ns_ / 4) next_show_ns_ = after + refresh_ns_;
       return;
     }
+#endif
+    const bool ok = SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window_, &sc, &sw, &sh);
+    if (mailbox_emulated_) {
+      const uint64_t after = SDL_GetTicksNS();
+      if (after - now > refresh_ns_ / 4) next_show_ns_ = after + refresh_ns_;
+    }
+    if (!ok || !sc) return;
     const Rect r = FitRect(bb_w_, bb_h_, int(sw), int(sh));
     const int w = r.right - r.left, h = r.bottom - r.top;
     SDL_GPUBlitInfo b{};
@@ -4209,6 +4228,7 @@ void r_color0(inout vec4 c) {
 
   std::recursive_mutex mu_;
 #if defined(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+  MetalPresenter* metal_presenter_ = nullptr;
   bool direct_scene_ = false;
   bool logged_metal_draw_ = false;
   std::vector<MetalSceneDraw> metal_draws_;

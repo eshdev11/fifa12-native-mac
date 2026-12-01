@@ -21,6 +21,12 @@ struct MetalSceneDraw {
   Uint32 sampler_count[2];
 };
 
+struct MetalPresenter;
+MetalPresenter* CreateMetalPresenter(SDL_Window* window);
+void DestroyMetalPresenter(MetalPresenter* presenter);
+void PresentMetalFrame(MetalPresenter& presenter, SDL_GPUCommandBuffer* cmd,
+                       SDL_Window* window, SDL_GPUTexture* front, int width, int height);
+
 void EncodeMetalScene(SDL_GPUCommandBuffer* cmd,
                       const SDL_GPUColorTargetInfo* colors, int color_count,
                       const SDL_GPUDepthStencilTargetInfo* depth, bool stencil,

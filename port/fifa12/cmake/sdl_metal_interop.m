@@ -6,6 +6,12 @@
 // command buffer and cycles allocations, so acquire and track the active
 // resource on this submission, never cache its native handle between passes.
 #define FIFA_INTEROP __attribute__((visibility("default")))
+FIFA_INTEROP CAMetalLayer *FifaMetalWindowLayer(SDL_Window *window)
+{
+    MetalWindowData *data = METAL_INTERNAL_FetchWindowData(window);
+    return data ? data->layer : nil;
+}
+
 FIFA_INTEROP id<MTLCommandBuffer> FifaMetalCommand(SDL_GPUCommandBuffer *cmd)
 {
     return ((MetalCommandBuffer *)cmd)->handle;
