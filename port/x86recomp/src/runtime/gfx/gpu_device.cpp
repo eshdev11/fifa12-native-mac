@@ -43,6 +43,7 @@
 #include "ff_vert.h"
 
 #if defined(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+#include "runtime/gfx/metal_scene.h"
 extern "C" bool SDLCALL Recomp_ResolveMetalDepth(SDL_GPUCommandBuffer*, SDL_GPUTexture*, SDL_GPUTexture*);
 #endif
 
@@ -412,6 +413,11 @@ class GpuDevice final : public Device {
       WarnF("gfx: SDL_CreateGPUDeviceWithProperties: %s\n", SDL_GetError());
       return false;
     }
+#if defined(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+    direct_scene_ = SDL_GetHintBoolean("FIFA12_DIRECT_METAL", false) &&
+                    SDL_strcmp(SDL_GetGPUDeviceDriver(dev_), "metal") == 0;
+    if (direct_scene_) std::fprintf(stderr, "gfx: direct Metal scene encoder enabled\n");
+#endif
     if (window_ && !SDL_ClaimWindowForGPUDevice(dev_, window_)) {
       WarnF("gfx: SDL_ClaimWindowForGPUDevice: %s\n", SDL_GetError());
       return false;
@@ -2504,6 +2510,196 @@ void r_color0(inout vec4 c) {
       Retire();
   }
 
+#if defined(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+  void ReplayMetalScene(SDL_GPUCommandBuffer* cmd, const SDL_GPUColorTargetInfo* colors,
+                        const SDL_GPUDepthStencilTargetInfo& depth) {
+    metal_draws_.clear();
+    SDL_FColor blend{1, 1, 1, 1};
+    for (const Cmd& c : cmds_) {
+      auto& d = metal_draws_.emplace_back();
+      d.viewport = c.viewport;
+      d.scissor = c.scissor;
+      d.stencil = c.stencil_ref;
+      d.indexed = c.indexed;
+      d.first = c.first;
+      d.count = c.count;
+      d.base = c.base;
+      if (c.shader >= 0) {
+        const ShaderCmd& sc = shader_cmds_[size_t(c.shader)];
+        d.pipeline = ShaderPipeline(sc.key);
+        blend = sc.blend_constant;
+        for (int stage = 0; stage < 2; ++stage) {
+          d.uniform_count[stage] = 3;
+          for (int i = 0; i < 3; ++i) {
+            int slot = stage * 3 + i;
+            d.uniforms[stage][i] = {ubytes_.data() + sc.uoff[slot], sc.ulen[slot]};
+          }
+          d.sampler_count[stage] = stage ? sc.nps : sc.nvs;
+          for (Uint32 i = 0; i < d.sampler_count[stage]; ++i) {
+            Uint32 slot = stage ? i : 16 + i;
+            d.samplers[stage][i] = {sc.tex[slot], sc.smp[slot]};
+          }
+        }
+      } else {
+        d.pipeline = Pipeline(c.key);
+        d.uniform_count[0] = 2;
+        d.uniform_count[1] = 1;
+        d.uniforms[0][0] = {&vs_list_[size_t(c.vs)], sizeof(VsUniforms)};
+        d.uniforms[0][1] = {&vl_list_[size_t(c.vl)], sizeof(VsLayout)};
+        d.uniforms[1][0] = {&fs_list_[size_t(c.fs)], sizeof(FsUniforms)};
+        d.sampler_count[1] = 8;
+        for (int i = 0; i < 8; ++i)
+          d.samplers[1][i] = {c.tex[i] ? c.tex[i] : dummy_, c.smp[i]};
+      }
+      d.blend = blend;
+    }
+    EncodeMetalScene(cmd, colors, pass_targets_, pass_depth_ ? &depth : nullptr, pass_stencil_,
+                     vbuf_, ibuf_, metal_draws_.data(), metal_draws_.size());
+    if (!logged_metal_draw_ && !metal_draws_.empty()) {
+      std::fprintf(stderr, "gfx: first native Metal scene draw encoded\n");
+      logged_metal_draw_ = true;
+    }
+  }
+#endif
+
+  void ReplaySDLScene(SDL_GPUCommandBuffer* cmd, const SDL_GPUColorTargetInfo* cts,
+                      const SDL_GPUDepthStencilTargetInfo& dt, size_t ibytes) {
+    SDL_GPURenderPass* rp =
+        SDL_BeginGPURenderPass(cmd, cts, Uint32(pass_targets_), pass_depth_ ? &dt : nullptr);
+    if (vbuf_) SDL_BindGPUVertexStorageBuffers(rp, 0, &vbuf_, 1);
+    SDL_GPUBuffer* bound_ib = nullptr;  // ibuf_, or the heap at a draw's GPU buffer
+    uint32_t bound_at = 0;
+    bool bound_short = false;
+    auto bind_indices = [&](SDL_GPUBuffer* b, uint32_t at = 0, bool short_indices = false) {
+      if (b == bound_ib && at == bound_at && short_indices == bound_short) return;
+      SDL_GPUBufferBinding ib{b, at};
+      SDL_BindGPUIndexBuffer(rp, &ib, short_indices ? SDL_GPU_INDEXELEMENTSIZE_16BIT
+                                                     : SDL_GPU_INDEXELEMENTSIZE_32BIT);
+      bound_ib = b;
+      bound_at = at;
+      bound_short = short_indices;
+    };
+    if (ibuf_ && ibytes) bind_indices(ibuf_);
+    SDL_GPUGraphicsPipeline* bound = nullptr;
+    bool vertex_storage = vbuf_ != nullptr;  // vbuf_ at slot 0 for the other draws
+    int vs = -1, fs = -1, vl = -1;
+    uint32_t pushed[6];  // ubytes_ offsets pushed per shader uniform slot
+    std::fill(std::begin(pushed), std::end(pushed), ~0u);
+    bool have_constant = false;
+    SDL_FColor constant{};
+    for (const Cmd& c : cmds_) {
+      if (c.program < 0 && !vertex_storage && vbuf_) {
+        SDL_BindGPUVertexStorageBuffers(rp, 0, &vbuf_, 1);
+        vertex_storage = true;
+      }
+      if (c.program >= 0) {
+        const ProgramCmd& pc = program_cmds_[size_t(c.program)];
+        if (pc.pipeline != bound) {
+          SDL_BindGPUGraphicsPipeline(rp, pc.pipeline);
+          bound = pc.pipeline;
+        }
+        std::fill(std::begin(pushed), std::end(pushed), ~0u);
+        vs = fs = vl = -1;
+        for (int st = 0; st < 2; st++) {
+          const ProgramStageCmd& sc = pc.stage[st];
+          for (uint32_t i = 0; i < sc.nuni; i++) {
+            const uint8_t* data = ubytes_.data() + sc.uoff[i];
+            if (st) SDL_PushGPUFragmentUniformData(cmd, i, data, sc.ulen[i]);
+            else SDL_PushGPUVertexUniformData(cmd, i, data, sc.ulen[i]);
+          }
+          SDL_GPUTextureSamplerBinding tb[16];
+          for (uint32_t i = 0; i < sc.ntex; i++) tb[i] = {sc.tex[i], sc.smp[i]};
+          if (sc.ntex) {
+            if (st) SDL_BindGPUFragmentSamplers(rp, 0, tb, sc.ntex);
+            else SDL_BindGPUVertexSamplers(rp, 0, tb, sc.ntex);
+          }
+          if (sc.storage) {
+            SDL_GPUBuffer* bufs[2] = {pbuf_, heap_};
+            if (st) SDL_BindGPUFragmentStorageBuffers(rp, 0, bufs, 2);
+            else SDL_BindGPUVertexStorageBuffers(rp, 0, bufs, 2);
+            if (!st) vertex_storage = false;
+          }
+        }
+        if (!have_constant || std::memcmp(&constant, &pc.blend_constant, sizeof constant)) {
+          SDL_SetGPUBlendConstants(rp, pc.blend_constant);
+          constant = pc.blend_constant;
+          have_constant = true;
+        }
+        SDL_SetGPUViewport(rp, &c.viewport);
+        SDL_SetGPUScissor(rp, &c.scissor);
+        SDL_SetGPUStencilReference(rp, c.stencil_ref);
+        if (c.indirect) {
+          bind_indices(c.indirect, c.buffer_at);
+          SDL_DrawGPUIndexedPrimitivesIndirect(rp, c.indirect, c.buffer_at, 1);
+        } else if (c.indexed) {
+          if (c.indices) bind_indices(c.indices, c.buffer_at, c.short_indices);
+          else bind_indices(ibuf_);
+          SDL_DrawGPUIndexedPrimitives(rp, c.count, pc.instances, c.first, c.base, 0);
+        } else {
+          SDL_DrawGPUPrimitives(rp, c.count, pc.instances, c.first, 0);
+        }
+        continue;
+      }
+      if (c.shader >= 0) {
+        const ShaderCmd& sc = shader_cmds_[size_t(c.shader)];
+        SDL_GPUGraphicsPipeline* p = ShaderPipeline(sc.key);
+        if (p != bound) {
+          SDL_BindGPUGraphicsPipeline(rp, p);
+          bound = p;
+        }
+        for (int i = 0; i < 6; i++) {
+          if (pushed[i] == sc.uoff[i]) continue;
+          const uint8_t* data = ubytes_.data() + sc.uoff[i];
+          if (i < 3) SDL_PushGPUVertexUniformData(cmd, Uint32(i), data, sc.ulen[i]);
+          else SDL_PushGPUFragmentUniformData(cmd, Uint32(i - 3), data, sc.ulen[i]);
+          pushed[i] = sc.uoff[i];
+        }
+        vs = fs = vl = -1;  // the fixed-function uniforms' slots were overwritten
+        SDL_GPUTextureSamplerBinding tb[20];
+        for (uint32_t i = 0; i < 20; i++) tb[i] = {sc.tex[i], sc.smp[i]};
+        if (sc.nvs) SDL_BindGPUVertexSamplers(rp, 0, tb + 16, sc.nvs);
+        if (sc.nps) SDL_BindGPUFragmentSamplers(rp, 0, tb, sc.nps);
+        if (!have_constant || std::memcmp(&constant, &sc.blend_constant, sizeof constant)) {
+          SDL_SetGPUBlendConstants(rp, sc.blend_constant);
+          constant = sc.blend_constant;
+          have_constant = true;
+        }
+      } else {
+        SDL_GPUGraphicsPipeline* p = Pipeline(c.key);
+        if (p != bound) {
+          SDL_BindGPUGraphicsPipeline(rp, p);
+          bound = p;
+        }
+        std::fill(std::begin(pushed), std::end(pushed), ~0u);
+        if (c.vs != vs) {
+          SDL_PushGPUVertexUniformData(cmd, 0, &vs_list_[size_t(c.vs)], sizeof(VsUniforms));
+          vs = c.vs;
+        }
+        if (c.vl != vl) {
+          SDL_PushGPUVertexUniformData(cmd, 1, &vl_list_[size_t(c.vl)], sizeof(VsLayout));
+          vl = c.vl;
+        }
+        if (c.fs != fs) {
+          SDL_PushGPUFragmentUniformData(cmd, 0, &fs_list_[size_t(c.fs)], sizeof(FsUniforms));
+          fs = c.fs;
+        }
+        SDL_GPUTextureSamplerBinding tb[8];
+        for (int i = 0; i < 8; i++) tb[i] = {c.tex[i] ? c.tex[i] : dummy_, c.smp[i]};
+        SDL_BindGPUFragmentSamplers(rp, 0, tb, 8);
+      }
+      SDL_SetGPUViewport(rp, &c.viewport);
+      SDL_SetGPUScissor(rp, &c.scissor);
+      SDL_SetGPUStencilReference(rp, c.stencil_ref);
+      if (c.indexed) {
+        bind_indices(ibuf_);
+        SDL_DrawGPUIndexedPrimitives(rp, c.count, 1, c.first, c.base, 0);
+      } else {
+        SDL_DrawGPUPrimitives(rp, c.count, 1, c.first, 0);
+      }
+    }
+    SDL_EndGPURenderPass(rp);
+  }
+
   void Flush() {
     bool draw = !cmds_.empty() || pass_clear_color_ || pass_clear_depth_ || pass_clear_stencil_;
     if (!draw && uploads_.empty()) return;
@@ -2583,140 +2779,14 @@ void r_color0(inout vec4 c) {
         dt.clear_stencil = clear_stencil_;
         dt.layer = Uint8(pass_depth_layer_);
       }
-      SDL_GPURenderPass* rp =
-          SDL_BeginGPURenderPass(cmd, cts, Uint32(pass_targets_), pass_depth_ ? &dt : nullptr);
-      if (vbuf_) SDL_BindGPUVertexStorageBuffers(rp, 0, &vbuf_, 1);
-      SDL_GPUBuffer* bound_ib = nullptr;  // ibuf_, or the heap at a draw's GPU buffer
-      uint32_t bound_at = 0;
-      bool bound_short = false;
-      auto bind_indices = [&](SDL_GPUBuffer* b, uint32_t at = 0, bool short_indices = false) {
-        if (b == bound_ib && at == bound_at && short_indices == bound_short) return;
-        SDL_GPUBufferBinding ib{b, at};
-        SDL_BindGPUIndexBuffer(rp, &ib, short_indices ? SDL_GPU_INDEXELEMENTSIZE_16BIT
-                                                       : SDL_GPU_INDEXELEMENTSIZE_32BIT);
-        bound_ib = b;
-        bound_at = at;
-        bound_short = short_indices;
-      };
-      if (ibuf_ && ibytes) bind_indices(ibuf_);
-      SDL_GPUGraphicsPipeline* bound = nullptr;
-      bool vertex_storage = vbuf_ != nullptr;  // vbuf_ at slot 0 for the other draws
-      int vs = -1, fs = -1, vl = -1;
-      uint32_t pushed[6];  // ubytes_ offsets pushed per shader uniform slot
-      std::fill(std::begin(pushed), std::end(pushed), ~0u);
-      bool have_constant = false;
-      SDL_FColor constant{};
-      for (const Cmd& c : cmds_) {
-        if (c.program < 0 && !vertex_storage && vbuf_) {
-          SDL_BindGPUVertexStorageBuffers(rp, 0, &vbuf_, 1);
-          vertex_storage = true;
-        }
-        if (c.program >= 0) {
-          const ProgramCmd& pc = program_cmds_[size_t(c.program)];
-          if (pc.pipeline != bound) {
-            SDL_BindGPUGraphicsPipeline(rp, pc.pipeline);
-            bound = pc.pipeline;
-          }
-          std::fill(std::begin(pushed), std::end(pushed), ~0u);
-          vs = fs = vl = -1;
-          for (int st = 0; st < 2; st++) {
-            const ProgramStageCmd& sc = pc.stage[st];
-            for (uint32_t i = 0; i < sc.nuni; i++) {
-              const uint8_t* data = ubytes_.data() + sc.uoff[i];
-              if (st) SDL_PushGPUFragmentUniformData(cmd, i, data, sc.ulen[i]);
-              else SDL_PushGPUVertexUniformData(cmd, i, data, sc.ulen[i]);
-            }
-            SDL_GPUTextureSamplerBinding tb[16];
-            for (uint32_t i = 0; i < sc.ntex; i++) tb[i] = {sc.tex[i], sc.smp[i]};
-            if (sc.ntex) {
-              if (st) SDL_BindGPUFragmentSamplers(rp, 0, tb, sc.ntex);
-              else SDL_BindGPUVertexSamplers(rp, 0, tb, sc.ntex);
-            }
-            if (sc.storage) {
-              SDL_GPUBuffer* bufs[2] = {pbuf_, heap_};
-              if (st) SDL_BindGPUFragmentStorageBuffers(rp, 0, bufs, 2);
-              else SDL_BindGPUVertexStorageBuffers(rp, 0, bufs, 2);
-              if (!st) vertex_storage = false;
-            }
-          }
-          if (!have_constant || std::memcmp(&constant, &pc.blend_constant, sizeof constant)) {
-            SDL_SetGPUBlendConstants(rp, pc.blend_constant);
-            constant = pc.blend_constant;
-            have_constant = true;
-          }
-          SDL_SetGPUViewport(rp, &c.viewport);
-          SDL_SetGPUScissor(rp, &c.scissor);
-          SDL_SetGPUStencilReference(rp, c.stencil_ref);
-          if (c.indirect) {
-            bind_indices(c.indirect, c.buffer_at);
-            SDL_DrawGPUIndexedPrimitivesIndirect(rp, c.indirect, c.buffer_at, 1);
-          } else if (c.indexed) {
-            if (c.indices) bind_indices(c.indices, c.buffer_at, c.short_indices);
-            else bind_indices(ibuf_);
-            SDL_DrawGPUIndexedPrimitives(rp, c.count, pc.instances, c.first, c.base, 0);
-          } else {
-            SDL_DrawGPUPrimitives(rp, c.count, pc.instances, c.first, 0);
-          }
-          continue;
-        }
-        if (c.shader >= 0) {
-          const ShaderCmd& sc = shader_cmds_[size_t(c.shader)];
-          SDL_GPUGraphicsPipeline* p = ShaderPipeline(sc.key);
-          if (p != bound) {
-            SDL_BindGPUGraphicsPipeline(rp, p);
-            bound = p;
-          }
-          for (int i = 0; i < 6; i++) {
-            if (pushed[i] == sc.uoff[i]) continue;
-            const uint8_t* data = ubytes_.data() + sc.uoff[i];
-            if (i < 3) SDL_PushGPUVertexUniformData(cmd, Uint32(i), data, sc.ulen[i]);
-            else SDL_PushGPUFragmentUniformData(cmd, Uint32(i - 3), data, sc.ulen[i]);
-            pushed[i] = sc.uoff[i];
-          }
-          vs = fs = vl = -1;  // the fixed-function uniforms' slots were overwritten
-          SDL_GPUTextureSamplerBinding tb[20];
-          for (uint32_t i = 0; i < 20; i++) tb[i] = {sc.tex[i], sc.smp[i]};
-          if (sc.nvs) SDL_BindGPUVertexSamplers(rp, 0, tb + 16, sc.nvs);
-          if (sc.nps) SDL_BindGPUFragmentSamplers(rp, 0, tb, sc.nps);
-          if (!have_constant || std::memcmp(&constant, &sc.blend_constant, sizeof constant)) {
-            SDL_SetGPUBlendConstants(rp, sc.blend_constant);
-            constant = sc.blend_constant;
-            have_constant = true;
-          }
-        } else {
-          SDL_GPUGraphicsPipeline* p = Pipeline(c.key);
-          if (p != bound) {
-            SDL_BindGPUGraphicsPipeline(rp, p);
-            bound = p;
-          }
-          std::fill(std::begin(pushed), std::end(pushed), ~0u);
-          if (c.vs != vs) {
-            SDL_PushGPUVertexUniformData(cmd, 0, &vs_list_[size_t(c.vs)], sizeof(VsUniforms));
-            vs = c.vs;
-          }
-          if (c.vl != vl) {
-            SDL_PushGPUVertexUniformData(cmd, 1, &vl_list_[size_t(c.vl)], sizeof(VsLayout));
-            vl = c.vl;
-          }
-          if (c.fs != fs) {
-            SDL_PushGPUFragmentUniformData(cmd, 0, &fs_list_[size_t(c.fs)], sizeof(FsUniforms));
-            fs = c.fs;
-          }
-          SDL_GPUTextureSamplerBinding tb[8];
-          for (int i = 0; i < 8; i++) tb[i] = {c.tex[i] ? c.tex[i] : dummy_, c.smp[i]};
-          SDL_BindGPUFragmentSamplers(rp, 0, tb, 8);
-        }
-        SDL_SetGPUViewport(rp, &c.viewport);
-        SDL_SetGPUScissor(rp, &c.scissor);
-        SDL_SetGPUStencilReference(rp, c.stencil_ref);
-        if (c.indexed) {
-          bind_indices(ibuf_);
-          SDL_DrawGPUIndexedPrimitives(rp, c.count, 1, c.first, c.base, 0);
-        } else {
-          SDL_DrawGPUPrimitives(rp, c.count, 1, c.first, 0);
-        }
+#if defined(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+      if (direct_scene_ && program_cmds_.empty()) {
+        ReplayMetalScene(cmd, cts, dt);
+      } else
+#endif
+      {
+        ReplaySDLScene(cmd, cts, dt, ibytes);
       }
-      SDL_EndGPURenderPass(rp);
     }
     Submit(cmd);
 
@@ -4138,6 +4208,11 @@ void r_color0(inout vec4 c) {
   // ---- members
 
   std::recursive_mutex mu_;
+#if defined(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+  bool direct_scene_ = false;
+  bool logged_metal_draw_ = false;
+  std::vector<MetalSceneDraw> metal_draws_;
+#endif
   SDL_Window* window_;
   SDL_GPUDevice* dev_ = nullptr;
   SDL_GPUShader* vs_ = nullptr;

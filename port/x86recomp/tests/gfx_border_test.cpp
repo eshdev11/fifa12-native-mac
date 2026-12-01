@@ -108,6 +108,9 @@ int main() {
   )";
   draw.ps = device->CreateShader(ps);
   draw.textures[9] = volume;
+  const uint16_t indices[]{0, 1, 2};
+  draw.indices = indices;
+  draw.vertex_count = 3;
   probe(3, 0, .75f, .75f, .75f, 0xff9a9a78);
   probe(3, 0, .75f, .75f, .25f, 0xff000000);
   device->DestroyTexture(volume);

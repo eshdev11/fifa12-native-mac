@@ -23,6 +23,17 @@ if(APPLE)
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     PATCH_COMMAND "${GIT_EXECUTABLE}" apply -- "${CMAKE_CURRENT_SOURCE_DIR}/cmake/sdl-metal-depth-resolve.patch")
   FetchContent_MakeAvailable(sdl3)
+  # Use the same driver with a small native resource bridge for the dev renderer.
+  foreach(target SDL3-shared SDL3-static)
+    if(TARGET ${target})
+      set_source_files_properties("${sdl3_SOURCE_DIR}/src/gpu/metal/SDL_gpu_metal.m"
+        TARGET_DIRECTORY ${target} PROPERTIES HEADER_FILE_ONLY TRUE)
+      set(interop "${CMAKE_CURRENT_SOURCE_DIR}/cmake/sdl_metal_interop.m")
+      target_sources(${target} PRIVATE "${interop}")
+      set_source_files_properties("${interop}" TARGET_DIRECTORY ${target}
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    endif()
+  endforeach()
   set(RECOMP_SDL_METAL_DEPTH_RESOLVE ON)
 endif()
 enable_testing()

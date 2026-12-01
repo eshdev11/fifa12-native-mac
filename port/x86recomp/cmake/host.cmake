@@ -59,6 +59,9 @@ add_library(recomp_gfx SHARED
 target_include_directories(recomp_gfx PUBLIC src)
 target_compile_features(recomp_gfx PUBLIC cxx_std_20)
 if(RECOMP_SDL_METAL_DEPTH_RESOLVE)
+  target_sources(recomp_gfx PRIVATE src/runtime/gfx/metal_scene.mm)
+  set_source_files_properties(src/runtime/gfx/metal_scene.mm PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
+  target_link_libraries(recomp_gfx PRIVATE "-framework Metal" "-framework Foundation")
   target_compile_definitions(recomp_gfx PRIVATE RECOMP_SDL_METAL_DEPTH_RESOLVE)
 endif()
 # Shaders translated at run time (Direct3D 9) are compiled then: glslang
